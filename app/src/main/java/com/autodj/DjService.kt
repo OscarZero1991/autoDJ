@@ -76,7 +76,7 @@ class DjService : Service() {
     }
     fun release() {
         hand = false
-        if (fadeStart > 0 && prog <= 0.03f) { b.player.pause(); fadeStart = 0; prog = 0f; a.bass(true) }
+        if (fadeStart > 0 && prog <= 0.03f) { b.player.pause(); fadeStart = 0; prog = 0f; a.bass(true); a.player.playbackParameters = PlaybackParameters.DEFAULT }
     }
     private var dropped = false
     private var errors = 0
@@ -85,6 +85,8 @@ class DjService : Service() {
     private var decks = listOf<Deck>()
     fun info() = decks.map { it.info() }
     fun applyEq() = decks.forEach { it.apply() }
+    fun sessions() = decks.map { it.player.audioSessionId to (if (it.player.isPlaying) it.player.volume else 0f) }
+    private var kind = 0
 
     override fun onBind(i: Intent?) = null
 
@@ -151,7 +153,7 @@ class DjService : Service() {
                 main.removeCallbacks(tick)
                 b.player.stop(); fadeStart = 0; prog = 0f; hand = false; force = false; index = 0; errors = 0
                 a.load(queue[0]); a.player.volume = 1f; a.bass(true)
-                a.player.setPlaybackSpeed(1f); a.player.play()
+                a.player.playbackParameters = PlaybackParameters.DEFAULT; a.player.play()
                 b.load(queue[1 % queue.size])
                 main.post(tick)
             }
@@ -213,11 +215,19 @@ class DjService : Service() {
         if (ratio > 1.5) ratio /= 2 else if (ratio < 0.67) ratio *= 2
         force = false; dropped = false; prog = 0f
         fadeMs = span(sync && x != null)
-        b.player.setPlaybackSpeed(if (ratio in 0.92..1.08) ratio.toFloat() else 1f)
+        b.player.playbackParameters = PlaybackParameters(if (ratio in 0.92..1.08) ratio.toFloat() else 1f)
         b.player.seekTo(y?.first?.toLong() ?: 0L)
         b.player.volume = 0f; b.bass(false); b.player.play()
         fadeStart = 1L; last = SystemClock.elapsedRealtime()
-        if (sync && autoFx && style < 2) Fx.riser(fadeMs / 2)
+        if (autoFx) {
+            // Cada cambio usa una transición distinta a la anterior
+            kind = (kind + (1..3).random()) % 4
+            when (kind) {
+                0 -> Fx.riser(maxOf(600L, fadeMs / 2))
+                1 -> Fx.scratch()
+                2 -> Fx.laser()
+            }
+        }
     }
 
     private fun fade() {
@@ -226,7 +236,15 @@ class DjService : Service() {
         a.player.volume = cos(t * PI.toFloat() / 2) * master
         b.player.volume = sin(t * PI.toFloat() / 2) * master
         a.bass(t < 0.5f); b.bass(t >= 0.5f)
-        if (t >= 0.5f && !dropped) { dropped = true; if (autoFx) Fx.impact() }
+        if (t >= 0.5f && !dropped) {
+            dropped = true
+            if (autoFx) when (kind) { 2 -> Fx.horn(); 3 -> Fx.scratch(); else -> Fx.impact() }
+        }
+        // Freno de vinilo en el tema que sale
+        if (autoFx && kind == 3 && !hand && t > 0.6f) {
+            val v = 1f - (t - 0.6f).coerceAtMost(0.4f)
+            a.player.playbackParameters = PlaybackParameters(v, v)
+        }
         if (t >= 1f && !hand) {
             a.player.stop(); a = b.also { b = a }
             fadeStart = 0; prog = 0f; index++

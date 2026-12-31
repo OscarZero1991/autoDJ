@@ -15,6 +15,7 @@ import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.media.MediaPlayer
 import android.view.*
 
@@ -110,17 +111,99 @@ class MainActivity : Activity() {
     private fun cell(w: Int, h: Int, weight: Float) =
         LinearLayout.LayoutParams(w, h, weight).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
 
-    // Panel de efectos de cada lado
-    private fun pads(color: Int, star: Int) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        val keys = listOf(key("🚒\nSirena", color) { Fx.siren() }, key("📢\nBocina", color) { Fx.horn() },
-            key("🔫\nLáser", color) { Fx.laser() }, key("💿\nScratch", color) { Fx.scratch() },
-            key("📈\nSubida", color) { Fx.riser(3000) }, key("💥\nGolpe", color) { Fx.impact() }) +
-            listOf(star, star + 1).map { n -> key("⭐\nMío $n", color) { custom(n) }
+    private fun effects() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; isClickable = true
+        setPadding(dp(8), dp(8), dp(8), dp(8)); background = box(Color.rgb(18, 19, 28), cyan)
+        val keys = listOf(key("🚒\nSirena", cyan) { Fx.siren() }, key("📢\nBocina", cyan) { Fx.horn() },
+            key("🔫\nLáser", cyan) { Fx.laser() }, key("💿\nScratch", cyan) { Fx.scratch() },
+            key("📈\nSubida", orange) { Fx.riser(3000) }, key("💥\nGolpe", orange) { Fx.impact() }) +
+            (1..4).map { n -> key("⭐\nMío $n", orange) { custom(n) }
                 .apply { setOnLongClickListener { choose(n); true } } }
-        for (pair in keys.chunked(2)) addView(LinearLayout(context).apply {
-            for (k in pair) addView(k, cell(0, -1, 1f))
+        for (line in keys.chunked(5)) addView(LinearLayout(context).apply {
+            for (k in line) addView(k, cell(0, -1, 1f))
         }, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    // Apartado de canciones y listas
+    private lateinit var library: LinearLayout
+    private lateinit var items: ListView
+    private lateinit var search: EditText
+    private var tab = 0
+
+    private fun buildLibrary() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; isClickable = true; visibility = View.GONE
+        setBackgroundColor(Color.rgb(12, 13, 18))
+        addView(row("🎵 Canciones" to { tab = 0; fill() }, "📂 Listas" to { tab = 1; fill() },
+            "➕ Nueva lista" to { create() }, "✖ Cerrar" to { library.visibility = View.GONE }))
+        search = EditText(context).apply {
+            hint = "🔍 Buscar"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = fill()
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        addView(search)
+        items = ListView(context)
+        addView(items, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun fill() {
+        val q = search.text.toString()
+        fun adapter(names: List<String>) = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, names) {
+            override fun getView(i: Int, v: View?, p: ViewGroup) =
+                (super.getView(i, v, p) as TextView).apply { setTextColor(Color.WHITE) }
+        }
+        if (tab == 0) {
+            val songs = all.filter { it.title.contains(q, true) || it.folder.contains(q, true) }
+            items.adapter = adapter(songs.map { it.title })
+            items.setOnItemClickListener { _, _, i, _ -> library.visibility = View.GONE; start(all, songs[i]) }
+            items.setOnItemLongClickListener(null)
+        } else {
+            val sets = everything().withIndex().filter { it.value.first.contains(q, true) }
+            items.adapter = adapter(sets.map { "${it.value.first} (${it.value.second.size})" })
+            items.setOnItemClickListener { _, _, i, _ ->
+                chosen = sets[i].index; library.visibility = View.GONE; start() }
+            items.setOnItemLongClickListener { _, _, i, _ ->
+                val name = sets[i].value.first
+                if (name.startsWith("★ ")) AlertDialog.Builder(this).setTitle("¿Borrar ${name.drop(2)}?")
+                    .setPositiveButton("Borrar") { _, _ ->
+                        prefs.edit().remove("list:" + name.drop(2)).apply(); chosen = 0; fill() }
+                    .setNegativeButton("Cancelar", null).show()
+                true
+            }
+        }
+    }
+
+    // Salvapantallas: botón, o solo tras 10 minutos sonando sin tocar la pantalla
+    private lateinit var saver: Saver
+    private lateinit var fx: View
+    private var idle = SystemClock.elapsedRealtime()
+    private var swallow = false
+
+    private fun showSaver() {
+        saver.visibility = View.VISIBLE
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.hide(WindowInsets.Type.systemBars())
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        idle = SystemClock.elapsedRealtime()
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            swallow = saver.visibility == View.VISIBLE
+            if (swallow) {
+                saver.visibility = View.GONE; saver.release()
+                if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
+            }
+        }
+        return swallow || super.dispatchTouchEvent(e)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (library.visibility == View.VISIBLE) library.visibility = View.GONE
+        else if (fx.visibility == View.VISIBLE) fx.visibility = View.GONE
+        else super.onBackPressed()
     }
 
     override fun onCreate(b: Bundle?) {
@@ -131,15 +214,15 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(12, 13, 18))
         }
         val edge = Color.rgb(80, 84, 105)
-        val bar = LinearLayout(this)
+        val bar = LinearLayout(this); val bar2 = LinearLayout(this)
         fun top(label: String, action: (Button) -> Unit) {
             lateinit var k: Button
             k = key(label, edge) { action(k) }
-            bar.addView(k, cell(0, dp(42), 1f))
+            (if (bar.childCount < 5) bar else bar2).addView(k, cell(0, dp(36), 1f))
         }
         val orders = listOf("Aleatorio", "En orden", "Por BPM")
         val styles = listOf("Suave", "Rápida", "Corte")
-        top("🎵 Listas") { pick() }
+        top("📚 Música") { fx.visibility = View.GONE; library.visibility = View.VISIBLE; fill() }
         top("▶ Play") { start() }
         top("⏯ Pausa") { send("pause") }
         top("⏭ Mezclar") { send("next") }
@@ -149,7 +232,9 @@ class MainActivity : Activity() {
             DjService.style = (DjService.style + 1) % 3; it.text = "🎚 ${styles[DjService.style]}" }
         top("✨ Auto FX: ${if (DjService.autoFx) "Sí" else "No"}") {
             DjService.autoFx = !DjService.autoFx; it.text = "✨ Auto FX: ${if (DjService.autoFx) "Sí" else "No"}" }
-        root.addView(bar)
+        top("🎛 Efectos") { fx.visibility = if (fx.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        top("🌈 Visual") { showSaver() }
+        root.addView(bar); root.addView(bar2)
 
         decks = listOf(DeckView(cyan), DeckView(orange))
         val mixer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -166,14 +251,21 @@ class MainActivity : Activity() {
         control("A  ◀ CROSSFADER ▶  B", fader)
 
         val middle = LinearLayout(this)
-        middle.addView(pads(cyan, 1), LinearLayout.LayoutParams(0, -1, 0.8f))
         middle.addView(decks[0], cell(0, -1, 1.2f))
         middle.addView(ScrollView(this).apply { addView(mixer) }, LinearLayout.LayoutParams(0, -1, 1f))
         middle.addView(decks[1], cell(0, -1, 1.2f))
-        middle.addView(pads(orange, 3), LinearLayout.LayoutParams(0, -1, 0.8f))
         root.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+        fx = effects().apply { visibility = View.GONE }
+        library = buildLibrary()
+        saver = Saver(this).apply { visibility = View.GONE }
+        val screen = FrameLayout(this).apply {
+            addView(root)
+            addView(fx, FrameLayout.LayoutParams(-1, dp(170), Gravity.BOTTOM))
+            addView(library); addView(saver)
+        }
+        setContentView(screen)
         val wanted = mutableListOf(audio)
+        wanted += Manifest.permission.RECORD_AUDIO
         if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
         requestPermissions(wanted.toTypedArray(), 1)
     }
@@ -182,11 +274,14 @@ class MainActivity : Activity() {
         override fun run() {
             DjService.inst?.info()?.forEachIndexed { i, d -> decks[i].show(d) }
             DjService.inst?.let { if (!fader.isPressed) fader.progress = (it.crossPos() * 1000).toInt() }
+            val now = SystemClock.elapsedRealtime()
+            if (DjService.inst?.info()?.any { it.playing } != true) idle = now
+            else if (now - idle >= 600_000 && saver.visibility != View.VISIBLE) showSaver()
             handler.postDelayed(this, 50)
         }
     }
-    override fun onResume() { super.onResume(); handler.post(refresh) }
-    override fun onPause() { super.onPause(); handler.removeCallbacks(refresh) }
+    override fun onResume() { super.onResume(); idle = SystemClock.elapsedRealtime(); handler.post(refresh) }
+    override fun onPause() { super.onPause(); handler.removeCallbacks(refresh); saver.release() }
 
     private lateinit var fader: SeekBar
     private fun say(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
@@ -204,19 +299,6 @@ class MainActivity : Activity() {
     private fun tracks(key: String) = prefs.getString(key, "")!!.split(",")
         .mapNotNull { id -> all.find { it.uri.lastPathSegment == id } }
     private fun everything() = mine().map { "★ " + it.drop(5) to tracks(it) } + lists
-
-    private fun pick() {
-        val shown = everything()
-        AlertDialog.Builder(this).setTitle("Elegí una lista")
-            .setItems(shown.map { "${it.first} (${it.second.size})" }.toTypedArray()) { _, i -> chosen = i; start() }
-            .setPositiveButton("Nueva lista") { _, _ -> create() }
-            .setNeutralButton("Borrar una") { _, _ ->
-                val keys = mine()
-                AlertDialog.Builder(this).setTitle("Borrar")
-                    .setItems(keys.map { it.drop(5) }.toTypedArray()) { _, i ->
-                        prefs.edit().remove(keys[i]).apply(); chosen = 0 }.show()
-            }.show()
-    }
 
     // El orden en que marcás los temas es el orden de la lista
     private fun create() {
@@ -247,14 +329,18 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setView(box).setPositiveButton("Guardar") { _, _ ->
                     if (picked.isNotEmpty()) prefs.edit().putString(
                         "list:" + name.text.toString().ifBlank { "Mi lista" }, picked.joinToString(",")).apply()
+                    tab = 1; fill()
                 }.show()
             }.show()
     }
 
-    private fun start() {
-        val songs = everything().getOrNull(chosen)?.second ?: return
+    private fun start(from: List<Track>? = null, first: Track? = null) {
+        val songs = from ?: everything().getOrNull(chosen)?.second ?: return
         if (songs.isEmpty()) return
-        fun play(q: List<Track>) { DjService.queue = q; send("play") }
+        fun play(q: List<Track>) {
+            val i = q.indexOf(first).coerceAtLeast(0)
+            DjService.queue = q.drop(i) + q.take(i); send("play")
+        }
         when (order) {
             0 -> play(songs.shuffled())
             1 -> play(songs)
