@@ -4,6 +4,7 @@ import android.app.*
 import android.content.Intent
 import android.media.*
 import android.media.audiofx.Equalizer
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.graphics.drawable.Icon
