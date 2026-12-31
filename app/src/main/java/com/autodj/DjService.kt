@@ -12,7 +12,7 @@ import kotlin.math.*
 
 class DjService : Service() {
     companion object { var queue = listOf<Track>(); var running = false
-        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true }
+        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true; var master = 1f; var style = 0 }
 
     private inner class Deck {
         val player = ExoPlayer.Builder(this@DjService).build()
@@ -47,7 +47,7 @@ class DjService : Service() {
         } } }
         fun info() = DeckInfo(track?.title ?: "—", player.currentPosition, track?.ms ?: 1L,
             beat?.let { (60000 / it.period * player.playbackParameters.speed).toInt() },
-            player.isPlaying, player.volume)
+            player.isPlaying, player.volume, beat?.wave)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -58,6 +58,20 @@ class DjService : Service() {
     private var fadeStart = 0L
     private var fadeMs = 0L
     private var force = false
+    private var prog = 0f
+    private var last = 0L
+    private var hand = false
+    fun crossPos() = if (decks.isEmpty()) 0f else if (a === decks[0]) prog else 1 - prog
+    fun cross(x: Float) {
+        if (a.track == null || !a.player.playWhenReady) return
+        val t = if (a === decks[0]) x else 1 - x
+        if (fadeStart == 0L && t > 0.02f) begin(false)
+        if (fadeStart > 0) { hand = true; prog = t }
+    }
+    fun release() {
+        hand = false
+        if (fadeStart > 0 && prog <= 0.03f) { b.player.pause(); fadeStart = 0; prog = 0f; a.bass(true) }
+    }
     private var dropped = false
     private var errors = 0
     private lateinit var focus: AudioFocusRequest
@@ -73,7 +87,7 @@ class DjService : Service() {
         a = Deck(); b = Deck(); decks = listOf(a, b); inst = this
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setOnAudioFocusChangeListener {
             if (it < 0) { a.player.pause(); b.player.pause(); main.removeCallbacks(tick) }
-            else { a.player.play(); if (fadeStart > 0) b.player.play(); main.post(tick) }
+            else { a.player.play(); if (fadeStart > 0) b.player.play(); main.removeCallbacks(tick); main.post(tick) }
         }.build()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("dj", "AutoDJ", NotificationManager.IMPORTANCE_LOW))
@@ -89,13 +103,19 @@ class DjService : Service() {
             "play" -> if (queue.isNotEmpty()) {
                 getSystemService(AudioManager::class.java).requestAudioFocus(focus)
                 main.removeCallbacks(tick)
-                b.player.stop(); fadeStart = 0; force = false; index = 0; errors = 0
+                b.player.stop(); fadeStart = 0; prog = 0f; hand = false; force = false; index = 0; errors = 0
                 a.load(queue[0]); a.player.volume = 1f; a.bass(true)
                 a.player.setPlaybackSpeed(1f); a.player.play()
                 b.load(queue[1 % queue.size])
                 main.post(tick)
             }
             "next" -> force = true
+            "pause" -> if (a.player.playWhenReady) {
+                main.removeCallbacks(tick); a.player.pause(); b.player.pause()
+            } else {
+                a.player.play(); if (fadeStart > 0) b.player.play()
+                last = SystemClock.elapsedRealtime(); main.post(tick)
+            }
             else -> stopSelf()
         }
         return START_NOT_STICKY
@@ -103,7 +123,8 @@ class DjService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
-            if (fadeStart > 0) fade() else check()
+            if (fadeStart > 0) fade() else { a.player.volume = master; check() }
+            last = SystemClock.elapsedRealtime()
             main.postDelayed(this, 20)
         }
     }
@@ -121,7 +142,7 @@ class DjService : Service() {
         var ratio = if (x != null && y != null) y.period / x.period else 0.0
         if (ratio > 1.5) ratio /= 2 else if (ratio in 0.01..0.67) ratio *= 2
         val sync = ratio in 0.92..1.08
-        val length = if (sync) (x!!.period * 16).toLong() else 4000L
+        val length = span(sync)
         val left = a.track!!.ms - a.player.currentPosition
         val ended = a.player.playbackState == Player.STATE_ENDED
         if (!force && !ended && left > length + 1500) return
@@ -130,25 +151,37 @@ class DjService : Service() {
             val phase = (a.player.currentPosition - x!!.first).mod(x.period)
             if (phase > 30) return
         }
-        force = false; dropped = false
-        fadeMs = length
-        b.player.setPlaybackSpeed(if (sync) ratio.toFloat() else 1f)
+        begin(sync)
+    }
+
+    private fun span(sync: Boolean): Long {
+        val beats = if (style == 0) 16 else 4
+        return if (style == 2) 300L else if (sync) (a.beat!!.period * beats).toLong() else beats * 250L + 500
+    }
+
+    private fun begin(sync: Boolean) {
+        val x = a.beat; val y = b.beat
+        var ratio = if (x != null && y != null) y.period / x.period else 1.0
+        if (ratio > 1.5) ratio /= 2 else if (ratio < 0.67) ratio *= 2
+        force = false; dropped = false; prog = 0f
+        fadeMs = span(sync && x != null)
+        b.player.setPlaybackSpeed(if (ratio in 0.92..1.08) ratio.toFloat() else 1f)
         b.player.seekTo(y?.first?.toLong() ?: 0L)
         b.player.volume = 0f; b.bass(false); b.player.play()
-        fadeStart = SystemClock.elapsedRealtime()
-        if (sync && autoFx) Fx.riser(length / 2)
+        fadeStart = 1L; last = SystemClock.elapsedRealtime()
+        if (sync && autoFx && style < 2) Fx.riser(fadeMs / 2)
     }
 
     private fun fade() {
-        val t = ((SystemClock.elapsedRealtime() - fadeStart) / fadeMs.toFloat()).coerceIn(0f, 1f)
-        a.player.volume = cos(t * PI.toFloat() / 2)
-        b.player.volume = sin(t * PI.toFloat() / 2)
-        if (t >= 0.5f && !dropped) { dropped = true; a.bass(false); b.bass(true); if (autoFx) Fx.impact() }
-        if (t >= 1f) {
-            a.player.stop(); b.bass(true)
-            a = b.also { b = a }
-            fadeStart = 0
-            index++
+        if (!hand) prog += minOf(SystemClock.elapsedRealtime() - last, 100L) / fadeMs.toFloat()
+        val t = prog.coerceIn(0f, 1f)
+        a.player.volume = cos(t * PI.toFloat() / 2) * master
+        b.player.volume = sin(t * PI.toFloat() / 2) * master
+        a.bass(t < 0.5f); b.bass(t >= 0.5f)
+        if (t >= 0.5f && !dropped) { dropped = true; if (autoFx) Fx.impact() }
+        if (t >= 1f && !hand) {
+            a.player.stop(); a = b.also { b = a }
+            fadeStart = 0; prog = 0f; index++
             b.load(queue[(index + 1) % queue.size])
         }
     }
@@ -161,4 +194,4 @@ class DjService : Service() {
     }
 }
 
-data class DeckInfo(val title: String, val pos: Long, val ms: Long, val bpm: Int?, val playing: Boolean, val volume: Float)
+data class DeckInfo(val title: String, val pos: Long, val ms: Long, val bpm: Int?, val playing: Boolean, val volume: Float, val wave: FloatArray?)

@@ -6,13 +6,19 @@ import android.net.Uri
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-data class Beat(val period: Double, val first: Double) // en milisegundos
+data class Beat(val period: Double, val first: Double, val wave: FloatArray = FloatArray(0)) // en milisegundos
 
 object Analyzer {
-    fun analyze(ctx: Context, uri: Uri): Beat? = runCatching { detect(energy(ctx, uri)) }.getOrNull()
+    fun analyze(ctx: Context, uri: Uri, full: Boolean = true): Beat? = runCatching {
+        val e = energy(ctx, uri, if (full) 60000 else 6000)
+        val top = e.maxOrNull() ?: 1f
+        val wave = FloatArray(200) { i -> e.subList(i * e.size / 200, (i + 1) * e.size / 200)
+            .average().toFloat().let { v -> if (v.isNaN()) 0f else v / top } }
+        detect(e.take(6000))?.copy(wave = wave)
+    }.getOrNull()
 
     // Volumen cada 10 ms durante el primer minuto
-    private fun energy(ctx: Context, uri: Uri): List<Float> {
+    private fun energy(ctx: Context, uri: Uri, max: Int): List<Float> {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -28,8 +34,8 @@ object Analyzer {
             val info = MediaCodec.BufferInfo()
             var sum = 0f; var n = 0; var eos = false
             var hop = f.getInteger(MediaFormat.KEY_SAMPLE_RATE) / 100 * f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            val limit = System.currentTimeMillis() + 20000
-            while (out.size < 6000 && System.currentTimeMillis() < limit) {
+            val limit = System.currentTimeMillis() + 40000
+            while (out.size < max && System.currentTimeMillis() < limit) {
                 if (!eos) {
                     val i = dec.dequeueInputBuffer(5000)
                     if (i >= 0) {
