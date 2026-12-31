@@ -11,7 +11,8 @@ import java.util.concurrent.Executors
 import kotlin.math.*
 
 class DjService : Service() {
-    companion object { var queue = listOf<Track>(); var running = false }
+    companion object { var queue = listOf<Track>(); var running = false
+        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true }
 
     private inner class Deck {
         val player = ExoPlayer.Builder(this@DjService).build()
@@ -32,10 +33,21 @@ class DjService : Service() {
                 main.post { if (track == t) beat = b }
             }
         }
-        fun bass(on: Boolean) { runCatching { eq?.let {
-            val low = if (on) 0 else it.bandLevelRange[0].toInt()
-            it.setBandLevel(0, low.toShort()); it.setBandLevel(1, (low / 2).toShort())
+        var bassOn = true
+        fun bass(on: Boolean) { bassOn = on; apply() }
+        fun apply() { runCatching { eq?.let {
+            val min = it.bandLevelRange[0].toInt(); val max = it.bandLevelRange[1].toInt()
+            val n = it.numberOfBands.toInt()
+            for (i in 0 until n) {
+                val v = DjService.eq[i * 3 / n]
+                var level = (v * if (v < 0) -min else max).toInt()
+                if (!bassOn && i < 2) level += if (i == 0) min else min / 2
+                it.setBandLevel(i.toShort(), level.coerceIn(min, max).toShort())
+            }
         } } }
+        fun info() = DeckInfo(track?.title ?: "—", player.currentPosition, track?.ms ?: 1L,
+            beat?.let { (60000 / it.period * player.playbackParameters.speed).toInt() },
+            player.isPlaying, player.volume)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -50,11 +62,15 @@ class DjService : Service() {
     private var errors = 0
     private lateinit var focus: AudioFocusRequest
 
+    private var decks = listOf<Deck>()
+    fun info() = decks.map { it.info() }
+    fun applyEq() = decks.forEach { it.apply() }
+
     override fun onBind(i: Intent?) = null
 
     override fun onCreate() {
         running = true
-        a = Deck(); b = Deck()
+        a = Deck(); b = Deck(); decks = listOf(a, b); inst = this
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setOnAudioFocusChangeListener {
             if (it < 0) { a.player.pause(); b.player.pause(); main.removeCallbacks(tick) }
             else { a.player.play(); if (fadeStart > 0) b.player.play(); main.post(tick) }
@@ -120,14 +136,14 @@ class DjService : Service() {
         b.player.seekTo(y?.first?.toLong() ?: 0L)
         b.player.volume = 0f; b.bass(false); b.player.play()
         fadeStart = SystemClock.elapsedRealtime()
-        if (sync) Fx.riser(length / 2)
+        if (sync && autoFx) Fx.riser(length / 2)
     }
 
     private fun fade() {
         val t = ((SystemClock.elapsedRealtime() - fadeStart) / fadeMs.toFloat()).coerceIn(0f, 1f)
         a.player.volume = cos(t * PI.toFloat() / 2)
         b.player.volume = sin(t * PI.toFloat() / 2)
-        if (t >= 0.5f && !dropped) { dropped = true; a.bass(false); b.bass(true); Fx.impact() }
+        if (t >= 0.5f && !dropped) { dropped = true; a.bass(false); b.bass(true); if (autoFx) Fx.impact() }
         if (t >= 1f) {
             a.player.stop(); b.bass(true)
             a = b.also { b = a }
@@ -138,9 +154,11 @@ class DjService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
+        running = false; inst = null
         main.removeCallbacksAndMessages(null); worker.shutdownNow()
         listOf(a, b).forEach { it.eq?.release(); it.player.release() }
         getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)
     }
 }
+
+data class DeckInfo(val title: String, val pos: Long, val ms: Long, val bpm: Int?, val playing: Boolean, val volume: Float)

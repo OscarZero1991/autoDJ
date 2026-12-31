@@ -12,9 +12,21 @@ object Fx {
     fun riser(ms: Long) = play(ms) { t, _ -> (Random.nextFloat() * 2 - 1) * t * t * 0.25f }
     fun impact() = play(900) { t, s -> (sin(2 * PI * (90 * s - 30 * s * s)) * (1 - t).pow(2) * 0.6).toFloat() }
 
+    fun siren() = tone(2000) { s -> 900 + 500 * sin(2 * PI * 2 * s) }
+    fun laser() = tone(500) { s -> 2200 * exp(-6 * s) + 150 }
+    fun horn() = play(1200) { _, s -> (if (s % 0.4 < 0.3) listOf(349, 440, 523).sumOf {
+        ((s * it) % 1.0) - 0.5 } * 0.35 else 0.0).toFloat() }
+    fun scratch() = play(600) { _, s -> ((Random.nextFloat() - 0.5f + sin(2 * PI * 300 * s +
+        40 * sin(2 * PI * 4 * s)).toFloat()) * 0.35f * abs(sin(2 * PI * 4 * s)).toFloat()) }
+
+    private fun tone(ms: Long, freq: (Double) -> Double): Unit {
+        var phase = 0.0
+        play(ms) { _, s -> phase += 2 * PI * freq(s) / SR; (sin(phase) * 0.5).toFloat() }
+    }
+
     private fun play(ms: Long, gen: (Float, Double) -> Float) {
         val n = (SR * ms / 1000).toInt()
-        val data = ShortArray(n) { (gen(it / n.toFloat(), it / SR.toDouble()) * 32000).toInt().toShort() }
+        val data = ShortArray(n) { (gen(it / n.toFloat(), it / SR.toDouble()) * 32000).coerceIn(-32767f, 32767f).toInt().toShort() }
         val t = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
