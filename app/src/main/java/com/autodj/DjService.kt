@@ -16,11 +16,25 @@ import kotlin.math.*
 
 class DjService : Service() {
     companion object { var queue = listOf<Track>(); var running = false
-        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true; var master = 1f; var style = 0 }
+        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true; var master = 1f; var style = 0
+        var boostBass = 0; var boostVol = 0; var boost3d = 0 }
 
     private inner class Deck {
         val player = ExoPlayer.Builder(this@DjService).build()
         var eq: Equalizer? = null
+        private var bb: android.media.audiofx.BassBoost? = null
+        private var loud: android.media.audiofx.LoudnessEnhancer? = null
+        private var wide: android.media.audiofx.Virtualizer? = null
+        fun boost() {
+            val id = player.audioSessionId
+            runCatching { (bb ?: android.media.audiofx.BassBoost(0, id).also { bb = it }).apply {
+                setStrength((boostBass * 10).toShort()); enabled = boostBass > 0 } }
+            runCatching { (loud ?: android.media.audiofx.LoudnessEnhancer(id).also { loud = it }).apply {
+                setTargetGain(boostVol * 10); enabled = boostVol > 0 } }
+            runCatching { (wide ?: android.media.audiofx.Virtualizer(0, id).also { wide = it }).apply {
+                setStrength((boost3d * 10).toShort()); enabled = boost3d > 0 } }
+        }
+        fun free() { runCatching { bb?.release(); loud?.release(); wide?.release() } }
         var track: Track? = null
         var beat: Beat? = null
         init {
@@ -51,7 +65,7 @@ class DjService : Service() {
         } } }
         fun info() = DeckInfo(track?.title ?: "—", player.currentPosition, track?.ms ?: 1L,
             beat?.let { (60000 / it.period * player.playbackParameters.speed).toInt() },
-            player.isPlaying, player.volume, beat?.wave)
+            player.isPlaying, player.volume, beat?.wave, track?.uri)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -85,6 +99,7 @@ class DjService : Service() {
     private var decks = listOf<Deck>()
     fun info() = decks.map { it.info() }
     fun applyEq() = decks.forEach { it.apply() }
+    fun applyBoost() = decks.forEach { it.boost() }
     fun sessions() = decks.map { it.player.audioSessionId to (if (it.player.isPlaying) it.player.volume else 0f) }
     private var kind = 0
 
@@ -92,7 +107,7 @@ class DjService : Service() {
 
     override fun onCreate() {
         running = true
-        a = Deck(); b = Deck(); decks = listOf(a, b); inst = this
+        a = Deck(); b = Deck(); decks = listOf(a, b); inst = this; applyBoost()
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setOnAudioFocusChangeListener {
             if (it < 0) { a.player.pause(); b.player.pause(); main.removeCallbacks(tick) }
             else { a.player.play(); if (fadeStart > 0) b.player.play(); main.removeCallbacks(tick); main.post(tick) }
@@ -255,9 +270,9 @@ class DjService : Service() {
     override fun onDestroy() {
         running = false; inst = null; session.release()
         main.removeCallbacksAndMessages(null); worker.shutdownNow()
-        listOf(a, b).forEach { it.eq?.release(); it.player.release() }
+        listOf(a, b).forEach { it.free(); it.eq?.release(); it.player.release() }
         getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)
     }
 }
 
-data class DeckInfo(val title: String, val pos: Long, val ms: Long, val bpm: Int?, val playing: Boolean, val volume: Float, val wave: FloatArray?)
+data class DeckInfo(val title: String, val pos: Long, val ms: Long, val bpm: Int?, val playing: Boolean, val volume: Float, val wave: FloatArray?, val uri: android.net.Uri?)

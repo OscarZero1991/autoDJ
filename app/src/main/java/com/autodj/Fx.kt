@@ -9,6 +9,8 @@ import kotlin.random.Random
 // Efectos generados por código: no necesitan archivos
 object Fx {
     private const val SR = 44100
+    var volume = 1f
+    var sirenSecs = 10
     fun riser(ms: Long) = play(ms) { t, _ -> (Random.nextFloat() * 2 - 1) * t * t * 0.25f }
     fun impact() = play(900) { t, s -> (sin(2 * PI * (90 * s - 30 * s * s)) * (1 - t).pow(2) * 0.6).toFloat() }
 
@@ -18,16 +20,17 @@ object Fx {
     // Sirena de bomberos larga (10 s). Otro toque la apaga.
     fun siren() {
         val now = System.currentTimeMillis()
-        if (now - fireStart < 10000) {
+        if (now - fireStart < sirenSecs * 1000) {
             runCatching { fire?.stop(); fire?.release() }; fireStart = 0; return
         }
         fireStart = now
         var phase = 0.0
-        fire = play(10000) { _, s ->
+        val len = sirenSecs
+        fire = play(len * 1000L) { _, s ->
             val c = s % 3.3
             val k = if (c < 1.4) sin(c / 1.4 * PI / 2) else cos((c - 1.4) / 1.9 * PI / 2)
             phase += 2 * PI * (450 + 850 * k) / SR
-            val fade = minOf(1.0, s * 4, (10 - s) * 2)
+            val fade = minOf(1.0, s * 4, (len - s) * 2)
             ((sin(phase) + 0.45 * sin(2 * phase) + 0.25 * sin(3 * phase)) * 0.4 * fade).toFloat()
         }
     }
@@ -50,7 +53,7 @@ object Fx {
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(SR).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
-        t.write(data, 0, n); t.play()
+        t.write(data, 0, n); t.setVolume(volume); t.play()
         Handler(Looper.getMainLooper()).postDelayed({ t.release() }, ms + 300)
         return t
     }

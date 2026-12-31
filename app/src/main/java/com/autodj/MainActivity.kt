@@ -30,13 +30,31 @@ class MainActivity : Activity() {
     private var slot = 1
     private var all = listOf<Track>()
     private val prefs by lazy { getSharedPreferences("p", 0) }
-    private val cyan = Color.rgb(0, 200, 255)
-    private val orange = Color.rgb(255, 140, 0)
+    // nombre, color A, color B, fondo, botones
+    private class Skin(val name: String, val a: String, val b: String, val bg: String, val key: String)
+    private val skins = listOf(
+        Skin("Clásica", "#00C8FF", "#FF8C00", "#0C0D12", "#222430"),
+        Skin("Boca Juniors", "#FFD100", "#FFD100", "#00204F", "#00387B"),
+        Skin("Selección Argentina", "#75AADB", "#FFFFFF", "#0B2A47", "#2F6C9E"),
+        Skin("River Plate", "#FF2B2B", "#FFFFFF", "#140508", "#8E0F18"),
+        Skin("Racing Club", "#6EC6FF", "#FFFFFF", "#082338", "#1F6FA8"),
+        Skin("Independiente", "#FF3B3B", "#FF3B3B", "#1C0306", "#A60F1E"),
+        Skin("San Lorenzo", "#4F86FF", "#FF3B4F", "#07102E", "#7A1022"),
+        Skin("Rosario Central", "#FFD100", "#4F86FF", "#04112F", "#0B3A8C"),
+        Skin("Newell's", "#FF3B3B", "#FFFFFF", "#0B0B0B", "#8F0E14"),
+        Skin("Vélez", "#4F86FF", "#FFFFFF", "#071230", "#153E91"))
+    private val skin by lazy { skins[prefs.getInt("skin", 0).coerceIn(0, skins.lastIndex)] }
+    private val cyan by lazy { Color.parseColor(skin.a) }
+    private val orange by lazy { Color.parseColor(skin.b) }
+    private val back by lazy { Color.parseColor(skin.bg) }
+    private val keyColor by lazy { Color.parseColor(skin.key) }
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var decks: List<DeckView>
 
     private inner class Platter(val color: Int) : View(this@MainActivity) {
         var angle = 0f
+        var art: Bitmap? = null
+        private val clip = Path()
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(c: Canvas) {
             val x = width / 2f; val y = height / 2f; val r = minOf(x, y) - 6
@@ -45,7 +63,15 @@ class MainActivity : Activity() {
             for (i in 4..9) c.drawCircle(x, y, r * i / 10, p)
             p.color = color; p.strokeWidth = 6f; c.drawCircle(x, y, r, p)
             c.save(); c.rotate(angle, x, y); c.drawLine(x, y, x, y - r, p); c.restore()
-            p.style = Paint.Style.FILL; c.drawCircle(x, y, r * 0.28f, p)
+            p.style = Paint.Style.FILL
+            val cover = art
+            if (cover == null) c.drawCircle(x, y, r * 0.28f, p) else {
+                val rc = r * 0.7f
+                clip.reset(); clip.addCircle(x, y, rc, Path.Direction.CW)
+                c.save(); c.rotate(angle, x, y); c.clipPath(clip)
+                c.drawBitmap(cover, null, RectF(x - rc, y - rc, x + rc, y + rc), p); c.restore()
+                p.color = back; c.drawCircle(x, y, r * 0.06f, p)
+            }
         }
     }
 
@@ -63,18 +89,26 @@ class MainActivity : Activity() {
         }
     }
 
-    private inner class DeckView(val color: Int) : LinearLayout(this@MainActivity) {
+    private inner class DeckView(val color: Int, side: String) : LinearLayout(this@MainActivity) {
         val title = text("Sin tema", Color.WHITE).apply { maxLines = 1 }
         val data = text("", Color.LTGRAY)
         val bar = Wave(color)
         val disc = Platter(color)
         init {
-            orientation = VERTICAL; setPadding(14, 8, 14, 8); background = box(Color.rgb(22, 23, 32), color)
-            addView(text(if (color == cyan) "BANDEJA A" else "BANDEJA B", color).apply { textSize = 10f })
+            orientation = VERTICAL; setPadding(14, 8, 14, 8); background = box(back, color)
+            addView(text(side, color).apply { textSize = 10f })
             addView(title); addView(data); addView(bar, LayoutParams(-1, 80))
             addView(disc, LayoutParams(-1, 0, 1f))
         }
+        private var shownUri: android.net.Uri? = null
         fun show(d: DeckInfo) {
+            if (d.uri != shownUri) {
+                val uri = d.uri; shownUri = uri; disc.art = null; disc.invalidate()
+                if (uri != null) Thread {
+                    val bmp = cover(uri)
+                    runOnUiThread { if (shownUri == uri) { disc.art = bmp; disc.invalidate() } }
+                }.start()
+            }
             alpha = if (d.playing) 1f else 0.6f
             title.text = d.title
             val left = maxOf(0L, d.ms - d.pos) / 1000
@@ -84,12 +118,69 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cover(uri: android.net.Uri): Bitmap? = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        try {
+            r.setDataSource(this, uri)
+            r.embeddedPicture?.let {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(it, 0, it.size, o)
+                o.inSampleSize = maxOf(1, maxOf(o.outWidth, o.outHeight) / 500); o.inJustDecodeBounds = false
+                BitmapFactory.decodeByteArray(it, 0, it.size, o)
+            }
+        } finally { r.release() }
+    }.getOrNull()
+
+    // Configuración
+    private fun loadSettings() {
+        Fx.volume = prefs.getInt("fxvol", 100) / 100f
+        Fx.sirenSecs = prefs.getInt("siren", 10)
+        DjService.boostBass = prefs.getInt("bbass", 0)
+        DjService.boostVol = prefs.getInt("bvol", 0)
+        DjService.boost3d = prefs.getInt("b3d", 0)
+        Saver.mode = prefs.getInt("visual", 0)
+    }
+
+    private fun settings() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), 0) }
+        fun header(t: String) = box.addView(text(t, cyan).apply { textSize = 15f; setPadding(0, dp(12), 0, dp(4)) })
+        fun setting(label: String, key: String, min: Int, max: Int, def: Int, unit: String) {
+            val start = prefs.getInt(key, def)
+            val t = text("$label: $start$unit", Color.WHITE)
+            box.addView(t)
+            box.addView(slider(max - min, start - min, {
+                prefs.edit().putInt(key, it + min).apply(); t.text = "$label: ${it + min}$unit"
+                loadSettings(); DjService.inst?.applyBoost()
+            }))
+        }
+        fun choice(label: String, names: List<String>, pref: String, done: () -> Unit) =
+            box.addView(key("$label: ${names[prefs.getInt(pref, 0).coerceIn(0, names.lastIndex)]}", cyan) {
+                AlertDialog.Builder(this).setTitle(label)
+                    .setSingleChoiceItems(names.toTypedArray(), prefs.getInt(pref, 0)) { d, i ->
+                        prefs.edit().putInt(pref, i).apply(); d.dismiss(); done() }.show()
+            }, LinearLayout.LayoutParams(-1, dp(42)))
+        var dialog: AlertDialog? = null
+        header("🎛 Efectos de sonido")
+        setting("Volumen de efectos", "fxvol", 0, 100, 100, " %")
+        setting("Duración de la sirena", "siren", 3, 30, 10, " s")
+        header("🚀 Potenciadores")
+        setting("Súper graves", "bbass", 0, 100, 0, " %")
+        setting("Potencia de volumen", "bvol", 0, 100, 0, " %")
+        setting("Sonido 3D", "b3d", 0, 100, 0, " %")
+        header("🌈 Salvapantallas")
+        choice("Visual", Saver.names, "visual") { loadSettings(); dialog?.dismiss(); settings() }
+        header("🎨 Interfaz")
+        choice("Equipo", skins.map { it.name }, "skin") { dialog?.dismiss(); recreate() }
+        dialog = AlertDialog.Builder(this).setTitle("Configuración")
+            .setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Listo", null).show()
+    }
+
     private fun text(t: String, c: Int) = TextView(this).apply { text = t; setTextColor(c); gravity = Gravity.CENTER }
 
     private fun row(vararg items: Pair<String, () -> Unit>) = LinearLayout(this).apply {
         for ((label, action) in items) addView(Button(context).apply {
             text = label; textSize = 11f; setPadding(0, 0, 0, 0); setTextColor(Color.WHITE)
-            backgroundTintList = ColorStateList.valueOf(Color.rgb(50, 50, 65))
+            backgroundTintList = ColorStateList.valueOf(keyColor)
             setOnClickListener { action() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
     }
@@ -101,7 +192,7 @@ class MainActivity : Activity() {
 
     private fun key(label: String, edge: Int, action: () -> Unit) = Button(this).apply {
         text = label; textSize = 11f; isAllCaps = false; setTextColor(Color.WHITE)
-        background = box(Color.rgb(34, 36, 48), edge); stateListAnimator = null
+        background = box(keyColor, edge); stateListAnimator = null
         setPadding(0, 0, 0, 0); minHeight = 0; minimumHeight = 0
         setOnClickListener { action() }
         setOnTouchListener { v, e -> v.alpha = if (e.action == MotionEvent.ACTION_DOWN) 0.5f
@@ -113,7 +204,7 @@ class MainActivity : Activity() {
 
     private fun effects() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; isClickable = true
-        setPadding(dp(8), dp(8), dp(8), dp(8)); background = box(Color.rgb(18, 19, 28), cyan)
+        setPadding(dp(8), dp(8), dp(8), dp(8)); background = box(back, cyan)
         val keys = listOf(key("🚒\nSirena", cyan) { Fx.siren() }, key("📢\nBocina", cyan) { Fx.horn() },
             key("🔫\nLáser", cyan) { Fx.laser() }, key("💿\nScratch", cyan) { Fx.scratch() },
             key("📈\nSubida", orange) { Fx.riser(3000) }, key("💥\nGolpe", orange) { Fx.impact() }) +
@@ -132,7 +223,7 @@ class MainActivity : Activity() {
 
     private fun buildLibrary() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; isClickable = true; visibility = View.GONE
-        setBackgroundColor(Color.rgb(12, 13, 18))
+        setBackgroundColor(back)
         addView(row("🎵 Canciones" to { tab = 0; fill() }, "📂 Listas" to { tab = 1; fill() },
             "➕ Nueva lista" to { create() }, "✖ Cerrar" to { library.visibility = View.GONE }))
         search = EditText(context).apply {
@@ -209,16 +300,17 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        loadSettings(); order = prefs.getInt("order", 0)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true
-            setBackgroundColor(Color.rgb(12, 13, 18))
+            setBackgroundColor(back)
         }
         val edge = Color.rgb(80, 84, 105)
         val bar = LinearLayout(this); val bar2 = LinearLayout(this)
         fun top(label: String, action: (Button) -> Unit) {
             lateinit var k: Button
             k = key(label, edge) { action(k) }
-            (if (bar.childCount < 5) bar else bar2).addView(k, cell(0, dp(36), 1f))
+            (if (bar.childCount < 6) bar else bar2).addView(k, cell(0, dp(36), 1f))
         }
         val orders = listOf("Aleatorio", "En orden", "Por BPM")
         val styles = listOf("Suave", "Rápida", "Corte")
@@ -227,16 +319,17 @@ class MainActivity : Activity() {
         top("⏯ Pausa") { send("pause") }
         top("⏭ Mezclar") { send("next") }
         top("⏹ Stop") { send("stop") }
-        top("🔀 ${orders[order]}") { order = (order + 1) % 3; it.text = "🔀 ${orders[order]}" }
+        top("🔀 ${orders[order]}") { order = (order + 1) % 3; prefs.edit().putInt("order", order).apply(); it.text = "🔀 ${orders[order]}" }
         top("🎚 ${styles[DjService.style]}") {
             DjService.style = (DjService.style + 1) % 3; it.text = "🎚 ${styles[DjService.style]}" }
         top("✨ Auto FX: ${if (DjService.autoFx) "Sí" else "No"}") {
             DjService.autoFx = !DjService.autoFx; it.text = "✨ Auto FX: ${if (DjService.autoFx) "Sí" else "No"}" }
         top("🎛 Efectos") { fx.visibility = if (fx.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         top("🌈 Visual") { showSaver() }
+        top("⚙ Config") { settings() }
         root.addView(bar); root.addView(bar2)
 
-        decks = listOf(DeckView(cyan), DeckView(orange))
+        decks = listOf(DeckView(cyan, "BANDEJA A"), DeckView(orange, "BANDEJA B"))
         val mixer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun control(label: String, view: View) {
             mixer.addView(text(label, Color.LTGRAY).apply { textSize = 11f })
@@ -365,6 +458,7 @@ class MainActivity : Activity() {
     private fun custom(n: Int) {
         val saved = prefs.getString("fx$n", null) ?: return choose(n)
         val mp = MediaPlayer.create(this, android.net.Uri.parse(saved)) ?: return choose(n)
+        mp.setVolume(Fx.volume, Fx.volume)
         mp.setOnCompletionListener { it.release() }
         mp.start()
     }
