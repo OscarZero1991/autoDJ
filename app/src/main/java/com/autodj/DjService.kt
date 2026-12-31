@@ -4,6 +4,9 @@ import android.app.*
 import android.content.Intent
 import android.media.*
 import android.media.audiofx.Equalizer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.graphics.drawable.Icon
 import android.os.*
 import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
@@ -58,6 +61,8 @@ class DjService : Service() {
     private var fadeStart = 0L
     private var fadeMs = 0L
     private var force = false
+    private lateinit var session: MediaSession
+    private var shown = ""
     private var prog = 0f
     private var last = 0L
     private var hand = false
@@ -91,11 +96,51 @@ class DjService : Service() {
         }.build()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("dj", "AutoDJ", NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 0,
-            Intent(this, DjService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
-        startForeground(1, Notification.Builder(this, "dj").setContentTitle("AutoDJ mezclando")
-            .setContentText("Tocá para detener").setContentIntent(stop)
-            .setSmallIcon(android.R.drawable.ic_media_play).build())
+        session = MediaSession(this, "AutoDJ")
+        session.setCallback(object : MediaSession.Callback() {
+            override fun onPlay() { if (!a.player.playWhenReady) command("pause") }
+            override fun onPause() { if (a.player.playWhenReady) command("pause") }
+            override fun onSkipToNext() { force = true }
+            override fun onStop() { stopSelf() }
+        })
+        session.isActive = true
+        startForeground(1, notification("AutoDJ", true))
+    }
+
+    private fun command(c: String) { onStartCommand(Intent().setAction(c), 0, 0) }
+
+    private fun action(icon: Int, label: String, cmd: String, code: Int) = Notification.Action.Builder(
+        Icon.createWithResource(this, icon), label, PendingIntent.getService(this, code,
+            Intent(this, DjService::class.java).setAction(cmd), PendingIntent.FLAG_IMMUTABLE)).build()
+
+    private fun notification(title: String, playing: Boolean) = Notification.Builder(this, "dj")
+        .setContentTitle(title).setContentText("AutoDJ")
+        .setSmallIcon(android.R.drawable.ic_media_play)
+        .setVisibility(Notification.VISIBILITY_PUBLIC)
+        .setContentIntent(PendingIntent.getActivity(this, 9,
+            Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        .addAction(action(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            "Pausa", "pause", 1))
+        .addAction(action(android.R.drawable.ic_media_next, "Siguiente", "next", 2))
+        .addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "Detener", "stop", 3))
+        .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
+            .setShowActionsInCompactView(0, 1, 2))
+        .build()
+
+    // Actualiza la pantalla de bloqueo solo cuando cambia algo
+    private fun publish() {
+        val title = a.track?.title ?: return
+        val playing = a.player.playWhenReady
+        if (shown == "$title$playing") return
+        shown = "$title$playing"
+        session.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).build())
+        session.setPlaybackState(PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP)
+            .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+            .build())
+        getSystemService(NotificationManager::class.java).notify(1, notification(title, playing))
     }
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
@@ -118,6 +163,7 @@ class DjService : Service() {
             }
             else -> stopSelf()
         }
+        if (running && i?.action != "stop") publish()
         return START_NOT_STICKY
     }
 
@@ -125,6 +171,7 @@ class DjService : Service() {
         override fun run() {
             if (fadeStart > 0) fade() else { a.player.volume = master; check() }
             last = SystemClock.elapsedRealtime()
+            publish()
             main.postDelayed(this, 20)
         }
     }
@@ -187,7 +234,7 @@ class DjService : Service() {
     }
 
     override fun onDestroy() {
-        running = false; inst = null
+        running = false; inst = null; session.release()
         main.removeCallbacksAndMessages(null); worker.shutdownNow()
         listOf(a, b).forEach { it.eq?.release(); it.player.release() }
         getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)

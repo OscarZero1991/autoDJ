@@ -12,6 +12,7 @@ import android.widget.*
 import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.*
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.media.MediaPlayer
@@ -62,16 +63,18 @@ class MainActivity : Activity() {
     }
 
     private inner class DeckView(val color: Int) : LinearLayout(this@MainActivity) {
-        val title = text("—", color).apply { maxLines = 1 }
+        val title = text("Sin tema", Color.WHITE).apply { maxLines = 1 }
         val data = text("", Color.LTGRAY)
         val bar = Wave(color)
         val disc = Platter(color)
         init {
-            orientation = VERTICAL; setPadding(12, 4, 12, 4)
+            orientation = VERTICAL; setPadding(14, 8, 14, 8); background = box(Color.rgb(22, 23, 32), color)
+            addView(text(if (color == cyan) "BANDEJA A" else "BANDEJA B", color).apply { textSize = 10f })
             addView(title); addView(data); addView(bar, LayoutParams(-1, 80))
             addView(disc, LayoutParams(-1, 0, 1f))
         }
         fun show(d: DeckInfo) {
+            alpha = if (d.playing) 1f else 0.6f
             title.text = d.title
             val left = maxOf(0L, d.ms - d.pos) / 1000
             data.text = "${d.bpm ?: "--"} BPM   -%d:%02d   VOL %d%%".format(left / 60, left % 60, (d.volume * 100).toInt())
@@ -90,55 +93,85 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
     }
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun box(color: Int, edge: Int = 0) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(10).toFloat(); if (edge != 0) setStroke(dp(1), edge)
+    }
+
+    private fun key(label: String, edge: Int, action: () -> Unit) = Button(this).apply {
+        text = label; textSize = 11f; isAllCaps = false; setTextColor(Color.WHITE)
+        background = box(Color.rgb(34, 36, 48), edge); stateListAnimator = null
+        setPadding(0, 0, 0, 0); minHeight = 0; minimumHeight = 0
+        setOnClickListener { action() }
+        setOnTouchListener { v, e -> v.alpha = if (e.action == MotionEvent.ACTION_DOWN) 0.5f
+            else if (e.action == MotionEvent.ACTION_MOVE) v.alpha else 1f; false }
+    }
+
+    private fun cell(w: Int, h: Int, weight: Float) =
+        LinearLayout.LayoutParams(w, h, weight).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+
+    // Panel de efectos de cada lado
+    private fun pads(color: Int, star: Int) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val keys = listOf(key("🚒\nSirena", color) { Fx.siren() }, key("📢\nBocina", color) { Fx.horn() },
+            key("🔫\nLáser", color) { Fx.laser() }, key("💿\nScratch", color) { Fx.scratch() },
+            key("📈\nSubida", color) { Fx.riser(3000) }, key("💥\nGolpe", color) { Fx.impact() }) +
+            listOf(star, star + 1).map { n -> key("⭐\nMío $n", color) { custom(n) }
+                .apply { setOnLongClickListener { choose(n); true } } }
+        for (pair in keys.chunked(2)) addView(LinearLayout(context).apply {
+            for (k in pair) addView(k, cell(0, -1, 1f))
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true
-            setBackgroundColor(Color.rgb(10, 10, 14))
+            setBackgroundColor(Color.rgb(12, 13, 18))
         }
-        root.addView(row("🎵 LISTAS" to ::pick, "▶ PLAY" to ::start,
-            "⏯ PAUSA" to { send("pause") }, "⏭ MEZCLAR" to { send("next") }, "⏹ STOP" to { send("stop") },
-            "🔀 ORDEN" to { order = (order + 1) % 3; say("Orden: " + listOf("aleatorio", "como la lista", "por BPM")[order]) },
-            "🎚 TRANSICIÓN" to { DjService.style = (DjService.style + 1) % 3; say("Transición: " + listOf("suave", "rápida", "corte")[DjService.style]) },
-            "✨ FX AUTO" to {
-                DjService.autoFx = !DjService.autoFx
-                Toast.makeText(this, if (DjService.autoFx) "Efectos automáticos: SÍ" else "Efectos automáticos: NO", Toast.LENGTH_SHORT).show()
-            }))
+        val edge = Color.rgb(80, 84, 105)
+        val bar = LinearLayout(this)
+        fun top(label: String, action: (Button) -> Unit) {
+            lateinit var k: Button
+            k = key(label, edge) { action(k) }
+            bar.addView(k, cell(0, dp(42), 1f))
+        }
+        val orders = listOf("Aleatorio", "En orden", "Por BPM")
+        val styles = listOf("Suave", "Rápida", "Corte")
+        top("🎵 Listas") { pick() }
+        top("▶ Play") { start() }
+        top("⏯ Pausa") { send("pause") }
+        top("⏭ Mezclar") { send("next") }
+        top("⏹ Stop") { send("stop") }
+        top("🔀 ${orders[order]}") { order = (order + 1) % 3; it.text = "🔀 ${orders[order]}" }
+        top("🎚 ${styles[DjService.style]}") {
+            DjService.style = (DjService.style + 1) % 3; it.text = "🎚 ${styles[DjService.style]}" }
+        top("✨ Auto FX: ${if (DjService.autoFx) "Sí" else "No"}") {
+            DjService.autoFx = !DjService.autoFx; it.text = "✨ Auto FX: ${if (DjService.autoFx) "Sí" else "No"}" }
+        root.addView(bar)
+
         decks = listOf(DeckView(cyan), DeckView(orange))
-        val mixer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-        listOf("GRAVES", "MEDIOS", "AGUDOS").forEachIndexed { i, name ->
-            mixer.addView(text(name, Color.WHITE))
-            mixer.addView(SeekBar(this).apply {
-                max = 200; progress = (DjService.eq[i] * 100).toInt() + 100
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) {
-                        DjService.eq[i] = (v - 100) / 100f; DjService.inst?.applyEq()
-                    }
-                    override fun onStartTrackingTouch(s: SeekBar) {}
-                    override fun onStopTrackingTouch(s: SeekBar) {}
-                })
-            }, LinearLayout.LayoutParams(-1, -2))
+        val mixer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun control(label: String, view: View) {
+            mixer.addView(text(label, Color.LTGRAY).apply { textSize = 11f })
+            mixer.addView(view, LinearLayout.LayoutParams(-1, dp(28)))
         }
-        mixer.addView(text("CROSSFADER  A ↔ B", Color.WHITE))
+        listOf("GRAVES", "MEDIOS", "AGUDOS").forEachIndexed { i, name ->
+            control(name, slider(200, (DjService.eq[i] * 100).toInt() + 100, {
+                DjService.eq[i] = (it - 100) / 100f; DjService.inst?.applyEq() }))
+        }
+        control("VOLUMEN", slider(100, (DjService.master * 100).toInt(), { DjService.master = it / 100f }))
         fader = slider(1000, 0, { DjService.inst?.cross(it / 1000f) }, { DjService.inst?.release() })
-        mixer.addView(fader, LinearLayout.LayoutParams(-1, -2))
-        mixer.addView(text("VOLUMEN", Color.WHITE))
-        mixer.addView(slider(100, (DjService.master * 100).toInt(), { DjService.master = it / 100f }),
-            LinearLayout.LayoutParams(-1, -2))
+        control("A  ◀ CROSSFADER ▶  B", fader)
+
         val middle = LinearLayout(this)
-        middle.addView(decks[0], LinearLayout.LayoutParams(0, -1, 1f))
-        middle.addView(mixer, LinearLayout.LayoutParams(0, -1, 0.8f))
-        middle.addView(decks[1], LinearLayout.LayoutParams(0, -1, 1f))
+        middle.addView(pads(cyan, 1), LinearLayout.LayoutParams(0, -1, 0.8f))
+        middle.addView(decks[0], cell(0, -1, 1.2f))
+        middle.addView(ScrollView(this).apply { addView(mixer) }, LinearLayout.LayoutParams(0, -1, 1f))
+        middle.addView(decks[1], cell(0, -1, 1.2f))
+        middle.addView(pads(orange, 3), LinearLayout.LayoutParams(0, -1, 0.8f))
         root.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(row("🚨 SIRENA" to { Fx.siren() }, "📢 BOCINA" to { Fx.horn() },
-            "🔫 LÁSER" to { Fx.laser() }, "💿 SCRATCH" to { Fx.scratch() },
-            "📈 SUBIDA" to { Fx.riser(3000) }, "💥 GOLPE" to { Fx.impact() }).also { r ->
-            for (n in 1..3) r.addView(Button(this).apply {
-                text = "⭐$n"; setOnClickListener { custom(n) }
-                setOnLongClickListener { choose(n); true }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-        })
         setContentView(root)
         val wanted = mutableListOf(audio)
         if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
@@ -191,14 +224,30 @@ class MainActivity : Activity() {
         val name = EditText(this).apply { hint = "Nombre de la lista" }
         AlertDialog.Builder(this).setTitle("Nombre")
             .setView(name).setPositiveButton("Elegir temas") { _, _ ->
-                AlertDialog.Builder(this).setTitle("Marcá en orden")
-                    .setMultiChoiceItems(all.map { it.title }.toTypedArray(), null) { _, i, on ->
-                        val id = all[i].uri.lastPathSegment!!
-                        if (on) picked.add(id) else picked.remove(id)
-                    }.setPositiveButton("Guardar") { _, _ ->
-                        if (picked.isNotEmpty()) prefs.edit().putString(
-                            "list:" + name.text.toString().ifBlank { "Mi lista" }, picked.joinToString(",")).apply()
-                    }.show()
+                val search = EditText(this).apply { hint = "🔍 Buscar tema"; setSingleLine() }
+                val view = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
+                var visible = all
+                fun filter(q: String) {
+                    visible = all.filter { it.title.contains(q, true) || it.folder.contains(q, true) }
+                    view.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice,
+                        visible.map { it.title })
+                    visible.forEachIndexed { i, t -> view.setItemChecked(i, t.uri.lastPathSegment in picked) }
+                }
+                view.setOnItemClickListener { _, _, i, _ ->
+                    val id = visible[i].uri.lastPathSegment!!
+                    if (view.isItemChecked(i)) picked.add(id) else picked.remove(id)
+                }
+                search.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = filter(s.toString())
+                    override fun afterTextChanged(s: android.text.Editable?) {}
+                })
+                filter("")
+                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(search); addView(view) }
+                AlertDialog.Builder(this).setView(box).setPositiveButton("Guardar") { _, _ ->
+                    if (picked.isNotEmpty()) prefs.edit().putString(
+                        "list:" + name.text.toString().ifBlank { "Mi lista" }, picked.joinToString(",")).apply()
+                }.show()
             }.show()
     }
 

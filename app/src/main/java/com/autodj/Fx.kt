@@ -12,7 +12,25 @@ object Fx {
     fun riser(ms: Long) = play(ms) { t, _ -> (Random.nextFloat() * 2 - 1) * t * t * 0.25f }
     fun impact() = play(900) { t, s -> (sin(2 * PI * (90 * s - 30 * s * s)) * (1 - t).pow(2) * 0.6).toFloat() }
 
-    fun siren() = tone(2000) { s -> 900 + 500 * sin(2 * PI * 2 * s) }
+    private var fire: AudioTrack? = null
+    private var fireStart = 0L
+
+    // Sirena de bomberos larga (10 s). Otro toque la apaga.
+    fun siren() {
+        val now = System.currentTimeMillis()
+        if (now - fireStart < 10000) {
+            runCatching { fire?.stop(); fire?.release() }; fireStart = 0; return
+        }
+        fireStart = now
+        var phase = 0.0
+        fire = play(10000) { _, s ->
+            val c = s % 3.3
+            val k = if (c < 1.4) sin(c / 1.4 * PI / 2) else cos((c - 1.4) / 1.9 * PI / 2)
+            phase += 2 * PI * (450 + 850 * k) / SR
+            val fade = minOf(1.0, s * 4, (10 - s) * 2)
+            ((sin(phase) + 0.45 * sin(2 * phase) + 0.25 * sin(3 * phase)) * 0.4 * fade).toFloat()
+        }
+    }
     fun laser() = tone(500) { s -> 2200 * exp(-6 * s) + 150 }
     fun horn() = play(1200) { _, s -> (if (s % 0.4 < 0.3) listOf(349, 440, 523).sumOf {
         ((s * it) % 1.0) - 0.5 } * 0.35 else 0.0).toFloat() }
@@ -24,7 +42,7 @@ object Fx {
         play(ms) { _, s -> phase += 2 * PI * freq(s) / SR; (sin(phase) * 0.5).toFloat() }
     }
 
-    private fun play(ms: Long, gen: (Float, Double) -> Float) {
+    private fun play(ms: Long, gen: (Float, Double) -> Float): AudioTrack {
         val n = (SR * ms / 1000).toInt()
         val data = ShortArray(n) { (gen(it / n.toFloat(), it / SR.toDouble()) * 32000).coerceIn(-32767f, 32767f).toInt().toShort() }
         val t = AudioTrack.Builder()
@@ -34,5 +52,6 @@ object Fx {
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
         t.write(data, 0, n); t.play()
         Handler(Looper.getMainLooper()).postDelayed({ t.release() }, ms + 300)
+        return t
     }
 }
