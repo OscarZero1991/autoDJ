@@ -66,10 +66,12 @@ class MainActivity : Activity() {
             p.style = Paint.Style.FILL
             val cover = art
             if (cover == null) c.drawCircle(x, y, r * 0.28f, p) else {
-                val rc = r * 0.7f
+                val rc = r - 4
                 clip.reset(); clip.addCircle(x, y, rc, Path.Direction.CW)
                 c.save(); c.rotate(angle, x, y); c.clipPath(clip)
-                c.drawBitmap(cover, null, RectF(x - rc, y - rc, x + rc, y + rc), p); c.restore()
+                val side = minOf(cover.width, cover.height)
+                val left = (cover.width - side) / 2; val top = (cover.height - side) / 2
+                c.drawBitmap(cover, Rect(left, top, left + side, top + side), RectF(x - rc, y - rc, x + rc, y + rc), p); c.restore()
                 p.color = back; c.drawCircle(x, y, r * 0.06f, p)
             }
         }
@@ -130,6 +132,81 @@ class MainActivity : Activity() {
             }
         } finally { r.release() }
     }.getOrNull()
+
+    // Emblema: imagen elegida por el usuario, o diseño propio con los colores
+    private inner class Emblem : View(this@MainActivity) {
+        var image: Bitmap? = null
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(c: Canvas) {
+            val x = width / 2f; val y = height / 2f; val r = minOf(x, y) - 4
+            val img = image
+            if (img != null) {
+                val k = minOf(width.toFloat() / img.width, height.toFloat() / img.height)
+                c.drawBitmap(img, null, RectF(x - img.width * k / 2, y - img.height * k / 2,
+                    x + img.width * k / 2, y + img.height * k / 2), p)
+                return
+            }
+            p.color = cyan; c.drawCircle(x, y, r, p)
+            p.color = keyColor; c.drawCircle(x, y, r * 0.82f, p)
+            p.color = orange; c.drawRect(x - r * 0.82f, y - r * 0.18f, x + r * 0.82f, y + r * 0.18f, p)
+            p.color = Color.BLACK; p.textAlign = Paint.Align.CENTER; p.textSize = r * 0.26f; p.isFakeBoldText = true
+            c.drawText(skin.name.take(3).uppercase(), x, y + r * 0.09f, p)
+        }
+    }
+
+    private fun team(mixer: LinearLayout) {
+        val n = skins.indexOf(skin)
+        if (n == 0) return
+        val emblem = Emblem()
+        prefs.getString("crest$n", null)?.let { emblem.image = picture(android.net.Uri.parse(it)) }
+        emblem.setOnClickListener {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
+        }
+        mixer.addView(emblem, LinearLayout.LayoutParams(-1, dp(90)))
+        mixer.addView(text(skin.name, cyan).apply { textSize = 13f })
+        val buttons = LinearLayout(this)
+        buttons.addView(key("📣\nHinchada", cyan) { Fx.crowd() }, cell(0, dp(44), 1f))
+        buttons.addView(key("🥁\nBombo", cyan) { Fx.drum() }, cell(0, dp(44), 1f))
+        buttons.addView(key("🎵\nCantito", orange) { custom(100 + n) }
+            .apply { setOnLongClickListener { choose(100 + n); true } }, cell(0, dp(44), 1f))
+        mixer.addView(buttons)
+    }
+
+    private fun picture(uri: android.net.Uri): Bitmap? = runCatching {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, o) }
+        o.inSampleSize = maxOf(1, maxOf(o.outWidth, o.outHeight) / 500); o.inJustDecodeBounds = false
+        contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, o) }
+    }.getOrNull()
+
+    // Géneros: según la etiqueta del archivo, o el nombre de la carpeta y del tema
+    private val genres = listOf("Rock", "Pop", "Cumbia", "Cuarteto", "Reggaetón", "Electrónica",
+        "Folklore", "Tango", "Rap", "Romántica", "Sin género")
+    private val words = listOf("rock|metal|punk", "pop", "cumbia", "cuarteto", "reggaet|regget|urbano|trap latino",
+        "electr|dance|house|techno", "folk|chamam|zamba|chacarera", "tango", "rap|hip.?hop|trap", "romant|balada|bolero")
+
+    private fun classify(text: String) = words.indexOfFirst { Regex(it).containsMatchIn(text.lowercase()) }
+        .let { if (it < 0) null else genres[it] }
+
+    private fun genre(t: Track) = prefs.getString("gmanual:" + t.uri.lastPathSegment, null)
+        ?: prefs.getString("gen:" + t.uri.lastPathSegment, null) ?: "Sin género"
+
+    private fun scan(songs: List<Track>) = Thread {
+        for (t in songs) {
+            if (isDestroyed) break
+            val id = "gen:" + t.uri.lastPathSegment
+            if (prefs.contains(id)) continue
+            val tag = runCatching {
+                val r = android.media.MediaMetadataRetriever()
+                try { r.setDataSource(this, t.uri)
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_GENRE) }
+                finally { r.release() }
+            }.getOrNull().orEmpty()
+            prefs.edit().putString(id, classify(tag) ?: classify(t.folder + " " + t.title) ?: "Sin género").apply()
+        }
+        runOnUiThread { if (!isDestroyed && library.visibility == View.VISIBLE) fill() }
+    }.start()
 
     // Configuración
     private fun loadSettings() {
@@ -224,7 +301,7 @@ class MainActivity : Activity() {
     private fun buildLibrary() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; isClickable = true; visibility = View.GONE
         setBackgroundColor(back)
-        addView(row("🎵 Canciones" to { tab = 0; fill() }, "📂 Listas" to { tab = 1; fill() },
+        addView(row("🎵 Canciones" to { tab = 0; fill() }, "📂 Listas" to { tab = 1; fill() }, "🎼 Géneros" to { tab = 2; fill() },
             "➕ Nueva lista" to { create() }, "✖ Cerrar" to { library.visibility = View.GONE }))
         search = EditText(context).apply {
             hint = "🔍 Buscar"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
@@ -250,6 +327,16 @@ class MainActivity : Activity() {
             val songs = all.filter { it.title.contains(q, true) || it.folder.contains(q, true) }
             items.adapter = adapter(songs.map { it.title })
             items.setOnItemClickListener { _, _, i, _ -> library.visibility = View.GONE; start(all, songs[i]) }
+            items.setOnItemLongClickListener { _, _, i, _ ->
+                AlertDialog.Builder(this).setTitle("Género de este tema")
+                    .setItems(genres.toTypedArray()) { _, g ->
+                        prefs.edit().putString("gmanual:" + songs[i].uri.lastPathSegment, genres[g]).apply() }.show()
+                true
+            }
+        } else if (tab == 2) {
+            val groups = all.groupBy { genre(it) }.toList().filter { it.first.contains(q, true) }.sortedBy { it.first }
+            items.adapter = adapter(groups.map { "${it.first} (${it.second.size})" })
+            items.setOnItemClickListener { _, _, i, _ -> library.visibility = View.GONE; start(groups[i].second) }
             items.setOnItemLongClickListener(null)
         } else {
             val sets = everything().withIndex().filter { it.value.first.contains(q, true) }
@@ -331,6 +418,7 @@ class MainActivity : Activity() {
 
         decks = listOf(DeckView(cyan, "BANDEJA A"), DeckView(orange, "BANDEJA B"))
         val mixer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        team(mixer)
         fun control(label: String, view: View) {
             mixer.addView(text(label, Color.LTGRAY).apply { textSize = 11f })
             mixer.addView(view, LinearLayout.LayoutParams(-1, dp(28)))
@@ -472,8 +560,9 @@ class MainActivity : Activity() {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val uri = data?.data ?: return
         contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (req == 3) { prefs.edit().putString("crest" + skins.indexOf(skin), uri.toString()).apply(); recreate(); return }
         prefs.edit().putString("fx$slot", uri.toString()).apply()
-        say("Sonido guardado en ⭐$slot")
+        say("Sonido guardado")
     }
 
     private fun send(a: String) {
@@ -497,6 +586,7 @@ class MainActivity : Activity() {
                 c.getLong(3))
         }
         all = found
+        scan(found)
         lists = if (found.isEmpty()) emptyList()
             else listOf("Toda mi música" to found.toList()) + found.groupBy { it.folder }.toList()
     }

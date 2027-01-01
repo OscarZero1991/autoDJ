@@ -40,6 +40,16 @@ object Fx {
     fun scratch() = play(600) { _, s -> ((Random.nextFloat() - 0.5f + sin(2 * PI * 300 * s +
         40 * sin(2 * PI * 4 * s)).toFloat()) * 0.35f * abs(sin(2 * PI * 4 * s)).toFloat()) }
 
+    // Sonidos de cancha
+    fun crowd(): Unit { var low = 0f; play(5000) { t, s ->
+        low += ((Random.nextFloat() * 2 - 1) - low) * 0.12f
+        (low * 2.2f * sin(PI * t).toFloat() * (0.8f + 0.2f * sin(2 * PI * 2.2 * s).toFloat())) } }
+    fun drum(): Unit { play(4000) { _, s ->
+        val x = s % 1.0
+        val hit = doubleArrayOf(0.0, 0.25, 0.5, 0.625, 0.75).last { it <= x }
+        val d = x - hit
+        (sin(2 * PI * (75 * d - 60 * d * d)) * exp(-14 * d) * 0.9).toFloat() } }
+
     private fun tone(ms: Long, freq: (Double) -> Double): Unit {
         var phase = 0.0
         play(ms) { _, s -> phase += 2 * PI * freq(s) / SR; (sin(phase) * 0.5).toFloat() }
@@ -53,7 +63,7 @@ object Fx {
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(SR).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
-        t.write(data, 0, n); t.setVolume(volume); t.play()
+        t.write(data, 0, n); t.setVolume(volume * 0.7f); t.play()
         Handler(Looper.getMainLooper()).postDelayed({ t.release() }, ms + 300)
         return t
     }

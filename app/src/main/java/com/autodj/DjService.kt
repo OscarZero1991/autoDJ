@@ -16,7 +16,8 @@ import kotlin.math.*
 
 class DjService : Service() {
     companion object { var queue = listOf<Track>(); var running = false
-        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true; var master = 1f; var style = 0
+        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true; const val HEAD = 0.8f
+        var master = 1f; var style = 0
         var boostBass = 0; var boostVol = 0; var boost3d = 0 }
 
     private inner class Deck {
@@ -25,16 +26,26 @@ class DjService : Service() {
         private var bb: android.media.audiofx.BassBoost? = null
         private var loud: android.media.audiofx.LoudnessEnhancer? = null
         private var wide: android.media.audiofx.Virtualizer? = null
+        private var limiter: android.media.audiofx.DynamicsProcessing? = null
         fun boost() {
             val id = player.audioSessionId
+            if (android.os.Build.VERSION.SDK_INT >= 28 && limiter == null) runCatching {
+                                val config = android.media.audiofx.DynamicsProcessing.Config.Builder(android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
+                    false, 0, false, 0, false, 0, true).build()
+                limiter = android.media.audiofx.DynamicsProcessing(0, id, config).apply {
+                    setLimiterAllChannelsTo(android.media.audiofx.DynamicsProcessing.Limiter(
+                        true, true, 0, 1f, 80f, 10f, -3f, 0f))
+                    enabled = true
+                }
+            }
             runCatching { (bb ?: android.media.audiofx.BassBoost(0, id).also { bb = it }).apply {
-                setStrength((boostBass * 10).toShort()); enabled = boostBass > 0 } }
+                setStrength((boostBass * 6).toShort()); enabled = boostBass > 0 } }
             runCatching { (loud ?: android.media.audiofx.LoudnessEnhancer(id).also { loud = it }).apply {
-                setTargetGain(boostVol * 10); enabled = boostVol > 0 } }
+                setTargetGain(boostVol * 5); enabled = boostVol > 0 } }
             runCatching { (wide ?: android.media.audiofx.Virtualizer(0, id).also { wide = it }).apply {
                 setStrength((boost3d * 10).toShort()); enabled = boost3d > 0 } }
         }
-        fun free() { runCatching { bb?.release(); loud?.release(); wide?.release() } }
+        fun free() { runCatching { limiter?.release(); bb?.release(); loud?.release(); wide?.release() } }
         var track: Track? = null
         var beat: Beat? = null
         init {
@@ -58,14 +69,14 @@ class DjService : Service() {
             val n = it.numberOfBands.toInt()
             for (i in 0 until n) {
                 val v = DjService.eq[i * 3 / n]
-                var level = (v * if (v < 0) -min else max).toInt()
+                var level = (v * if (v < 0) -min else max / 2).toInt()
                 if (!bassOn && i < 2) level += if (i == 0) min else min / 2
                 it.setBandLevel(i.toShort(), level.coerceIn(min, max).toShort())
             }
         } } }
         fun info() = DeckInfo(track?.title ?: "—", player.currentPosition, track?.ms ?: 1L,
             beat?.let { (60000 / it.period * player.playbackParameters.speed).toInt() },
-            player.isPlaying, player.volume, beat?.wave, track?.uri)
+            player.isPlaying, player.volume / HEAD, beat?.wave, track?.uri)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -167,7 +178,7 @@ class DjService : Service() {
                 getSystemService(AudioManager::class.java).requestAudioFocus(focus)
                 main.removeCallbacks(tick)
                 b.player.stop(); fadeStart = 0; prog = 0f; hand = false; force = false; index = 0; errors = 0
-                a.load(queue[0]); a.player.volume = 1f; a.bass(true)
+                a.load(queue[0]); a.player.volume = master * HEAD; a.bass(true)
                 a.player.playbackParameters = PlaybackParameters.DEFAULT; a.player.play()
                 b.load(queue[1 % queue.size])
                 main.post(tick)
@@ -187,7 +198,7 @@ class DjService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
-            if (fadeStart > 0) fade() else { a.player.volume = master; check() }
+            if (fadeStart > 0) fade() else { a.player.volume = master * HEAD; check() }
             last = SystemClock.elapsedRealtime()
             publish()
             main.postDelayed(this, 20)
@@ -248,8 +259,8 @@ class DjService : Service() {
     private fun fade() {
         if (!hand) prog += minOf(SystemClock.elapsedRealtime() - last, 100L) / fadeMs.toFloat()
         val t = prog.coerceIn(0f, 1f)
-        a.player.volume = cos(t * PI.toFloat() / 2) * master
-        b.player.volume = sin(t * PI.toFloat() / 2) * master
+        a.player.volume = cos(t * PI.toFloat() / 2) * master * HEAD
+        b.player.volume = sin(t * PI.toFloat() / 2) * master * HEAD
         a.bass(t < 0.5f); b.bass(t >= 0.5f)
         if (t >= 0.5f && !dropped) {
             dropped = true
