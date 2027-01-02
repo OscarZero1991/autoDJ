@@ -1,7 +1,7 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.autodj"; compileSdk = 34
-    defaultConfig { applicationId = "com.autodj"; minSdk = 26; targetSdk = 34; versionCode = 10; versionName = "10.0" }
+    defaultConfig { applicationId = "com.autodj"; minSdk = 26; targetSdk = 34; versionCode = 11; versionName = "11.0" }
     signingConfigs { getByName("debug") {
         storeFile = file("key.p12"); storeType = "pkcs12"
         storePassword = "android"; keyAlias = "key"; keyPassword = "android"

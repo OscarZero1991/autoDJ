@@ -15,7 +15,9 @@ object Fx {
     @Volatile var amount = 0.7f
 }
 
-class DjFx : BaseAudioProcessor() {
+class DjFx(deck: Int) : BaseAudioProcessor() {
+    val tone = Tone(deck)
+    private val frame = FloatArray(2)
     @Volatile var auto = -1
     @Volatile var beatMs = 500f
     private var sr = 44100
@@ -45,6 +47,7 @@ class DjFx : BaseAudioProcessor() {
         flan = Array(2) { FloatArray(sr / 50) }; roll = Array(2) { FloatArray(sr * 2) }
         comb = Array(2) { c -> intArrayOf(1116, 1277, 1422, 1557).map { FloatArray((it + c * 23) * sr / 44100) }.toTypedArray() }
         was.fill(false)
+        tone.setup(sr)
         return f
     }
 
@@ -67,6 +70,7 @@ class DjFx : BaseAudioProcessor() {
             if (now[i] && !was[i]) clear(i)
             was[i] = now[i]
         }
+        tone.update()
         val k = Fx.amount
         val beat = (beatMs * sr / 1000).toInt().coerceIn(sr / 5, sr)
         while (input.remaining() >= ch * 2) {
@@ -132,8 +136,10 @@ class DjFx : BaseAudioProcessor() {
                     x = x * (1 - 0.3f * k) + wet * k * 0.6f
                 }
                 x += hiss
-                out.putShort((x.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+                frame[c] = x
             }
+            tone.process(frame, ch)
+            for (c in 0 until ch) out.putShort((frame[c] * 32767).toInt().toShort())
             n++
             if (now[7]) rollPos++
         }

@@ -3,7 +3,6 @@ package com.autodj
 import android.app.*
 import android.content.Intent
 import android.media.*
-import android.media.audiofx.Equalizer
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -24,36 +23,18 @@ class DjService : Service() {
         var boostBass = 0; var boostVol = 0; var boost3d = 0 }
 
     private inner class Deck(val n: Int) {
-        val fx = DjFx()
+        val fx = DjFx(n)
         val player = ExoPlayer.Builder(this@DjService, object : DefaultRenderersFactory(this@DjService) {
             override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(fx)).build()
         }).build()
-        var eq: Equalizer? = null
-        private var bb: android.media.audiofx.BassBoost? = null
-        private var loud: android.media.audiofx.LoudnessEnhancer? = null
         private var wide: android.media.audiofx.Virtualizer? = null
-        private var limiter: android.media.audiofx.DynamicsProcessing? = null
         fun boost() {
-            val id = player.audioSessionId
-            if (android.os.Build.VERSION.SDK_INT >= 28 && limiter == null) runCatching {
-                                val config = android.media.audiofx.DynamicsProcessing.Config.Builder(android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
-                    false, 0, false, 0, false, 0, true).build()
-                limiter = android.media.audiofx.DynamicsProcessing(0, id, config).apply {
-                    setLimiterAllChannelsTo(android.media.audiofx.DynamicsProcessing.Limiter(
-                        true, true, 0, 1f, 80f, 10f, -3f, 0f))
-                    enabled = true
-                }
-            }
-            runCatching { (bb ?: android.media.audiofx.BassBoost(0, id).also { bb = it }).apply {
-                setStrength((boostBass * 6).toShort()); enabled = boostBass > 0 } }
-            runCatching { (loud ?: android.media.audiofx.LoudnessEnhancer(id).also { loud = it }).apply {
-                setTargetGain(boostVol * 5); enabled = boostVol > 0 } }
-            runCatching { (wide ?: android.media.audiofx.Virtualizer(0, id).also { wide = it }).apply {
+            runCatching { (wide ?: android.media.audiofx.Virtualizer(0, player.audioSessionId).also { wide = it }).apply {
                 setStrength((boost3d * 10).toShort()); enabled = boost3d > 0 } }
         }
-        fun free() { runCatching { limiter?.release(); bb?.release(); loud?.release(); wide?.release() } }
+        fun free() { runCatching { wide?.release() } }
         var track: Track? = null
         var beat: Beat? = null
         var cue: Long? = null
@@ -74,7 +55,6 @@ class DjService : Service() {
             val id = getSystemService(AudioManager::class.java).generateAudioSessionId()
             player.audioSessionId = id
             player.setWakeMode(C.WAKE_MODE_LOCAL)
-            eq = runCatching { Equalizer(0, id).apply { enabled = true } }.getOrNull()
         }
         fun load(t: Track) {
             track = t; beat = null; cue = null
@@ -84,18 +64,7 @@ class DjService : Service() {
                 main.post { if (track == t) { beat = b; b?.let { fx.beatMs = it.period.toFloat() } } }
             }
         }
-        var bassOn = true
-        fun bass(on: Boolean) { bassOn = on; apply() }
-        fun apply() { runCatching { eq?.let {
-            val min = it.bandLevelRange[0].toInt(); val max = it.bandLevelRange[1].toInt()
-            val n = it.numberOfBands.toInt()
-            for (i in 0 until n) {
-                val v = DjService.eq[this@Deck.n][i * 3 / n]
-                var level = (v * if (v < 0) -min else max / 2).toInt()
-                if (!bassOn && i < 2) level += if (i == 0) min else min / 2
-                it.setBandLevel(i.toShort(), level.coerceIn(min, max).toShort())
-            }
-        } } }
+        fun bass(on: Boolean) { fx.tone.bassOn = on }
         fun info() = DeckInfo(track?.title ?: "—", player.currentPosition, track?.ms ?: 1L,
             beat?.let { (60000 / it.period * player.playbackParameters.speed).toInt() },
             player.isPlaying, player.volume / HEAD, beat?.wave, track?.uri)
@@ -130,7 +99,6 @@ class DjService : Service() {
 
     private var decks = listOf<Deck>()
     fun info() = decks.map { it.info() }
-    fun applyEq() = decks.forEach { it.apply() }
     fun applyBoost() = decks.forEach { it.boost() }
     fun sessions() = decks.map { it.player.audioSessionId to (if (it.player.isPlaying) it.player.volume else 0f) }
 
@@ -345,7 +313,7 @@ class DjService : Service() {
     override fun onDestroy() {
         running = false; inst = null; session.release()
         main.removeCallbacksAndMessages(null); worker.shutdownNow()
-        listOf(a, b).forEach { it.free(); it.eq?.release(); it.player.release() }
+        listOf(a, b).forEach { it.free(); it.player.release() }
         getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)
     }
 }

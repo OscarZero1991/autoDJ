@@ -223,10 +223,37 @@ class MainActivity : Activity() {
         }
         listOf("GRAVES", "MEDIOS", "AGUDOS").forEachIndexed { i, name ->
             control(name, slider(200, (DjService.eq[n][i] * 100).toInt() + 100, {
-                DjService.eq[n][i] = (it - 100) / 100f; DjService.inst?.applyEq() }))
+                DjService.eq[n][i] = (it - 100) / 100f }))
         }
         control("VOLUMEN", slider(100, (DjService.vol[n] * 100).toInt(), { DjService.vol[n] = it / 100f }))
         AlertDialog.Builder(this).setTitle("Bandeja ${if (n == 0) "A" else "B"}").setView(box)
+            .setPositiveButton("Listo", null).show()
+    }
+
+    private fun equalizer() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        fun store() = prefs.edit().putString("eq10", Sound.eq.joinToString(",")).apply()
+        fun db(i: Int) = "${Sound.freqs[i].let { if (it < 1000) "$it Hz" else "${it / 1000} kHz" }}   ${"%+d".format(Sound.eq[i].toInt())} dB"
+        val labels = (0 until 10).map { text(db(it), Color.WHITE) }
+        val bars = (0 until 10).map { i -> slider(24, Sound.eq[i].toInt() + 12, {
+            Sound.eq[i] = it - 12f; labels[i].text = db(i); store() }) }
+        for (line in Sound.presets.chunked(3)) box.addView(LinearLayout(this).apply {
+            for ((name, values) in line) addView(key(name, cyan) {
+                for (i in 0 until 10) { Sound.eq[i] = values[i].toFloat(); bars[i].progress = values[i] + 12; labels[i].text = db(i) }
+                store()
+            }, cell(0, dp(36), 1f))
+        })
+        fun boost(name: String, pref: String, set: (Int) -> Unit) {
+            val start = prefs.getInt(pref, 0)
+            val t = text("$name: $start %", cyan)
+            box.addView(t)
+            box.addView(slider(100, start, { set(it); t.text = "$name: $it %"; prefs.edit().putInt(pref, it).apply() }),
+                LinearLayout.LayoutParams(-1, dp(36)))
+        }
+        boost("🚀 Potenciador de volumen", "bvol") { DjService.boostVol = it }
+        boost("🔊 Súper graves", "bbass") { DjService.boostBass = it }
+        for (i in 0 until 10) { box.addView(labels[i]); box.addView(bars[i], LinearLayout.LayoutParams(-1, dp(32))) }
+        AlertDialog.Builder(this).setTitle("Ecualizador").setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Listo", null).show()
     }
 
@@ -274,6 +301,7 @@ class MainActivity : Activity() {
         DjService.boostVol = prefs.getInt("bvol", 0)
         DjService.boost3d = prefs.getInt("b3d", 0)
         Saver.mode = prefs.getInt("visual", 0)
+        prefs.getString("eq10", null)?.split(",")?.forEachIndexed { i, v -> if (i < 10) Sound.eq[i] = v.toFloat() }
     }
 
     private fun settings() {
@@ -473,6 +501,7 @@ class MainActivity : Activity() {
         top("🌈 Visual") { showSaver() }
         top("⚙ Config") { settings() }
         top("📋 Próximos") { upcoming() }
+        top("📊 Ecualizador") { equalizer() }
         root.addView(bar); root.addView(bar2)
 
         decks = listOf(DeckView(cyan, "BANDEJA A"), DeckView(orange, "BANDEJA B"))
