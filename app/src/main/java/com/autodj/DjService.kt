@@ -11,6 +11,9 @@ import android.graphics.drawable.Icon
 import android.os.*
 import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.util.concurrent.Executors
 import kotlin.math.*
 
@@ -21,7 +24,12 @@ class DjService : Service() {
         var boostBass = 0; var boostVol = 0; var boost3d = 0 }
 
     private inner class Deck {
-        val player = ExoPlayer.Builder(this@DjService).build()
+        val fx = DjFx()
+        val player = ExoPlayer.Builder(this@DjService, object : DefaultRenderersFactory(this@DjService) {
+            override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(fx)).build()
+        }).build()
         var eq: Equalizer? = null
         private var bb: android.media.audiofx.BassBoost? = null
         private var loud: android.media.audiofx.LoudnessEnhancer? = null
@@ -59,7 +67,7 @@ class DjService : Service() {
             player.setMediaItem(MediaItem.fromUri(t.uri)); player.prepare()
             worker.execute {
                 val b = Analyzer.analyze(this@DjService, t.uri)
-                main.post { if (track == t) beat = b }
+                main.post { if (track == t) { beat = b; b?.let { fx.beatMs = it.period.toFloat() } } }
             }
         }
         var bassOn = true
@@ -101,9 +109,8 @@ class DjService : Service() {
     }
     fun release() {
         hand = false
-        if (fadeStart > 0 && prog <= 0.03f) { b.player.pause(); fadeStart = 0; prog = 0f; a.bass(true); a.player.playbackParameters = PlaybackParameters.DEFAULT }
+        if (fadeStart > 0 && prog <= 0.03f) { b.player.pause(); fadeStart = 0; prog = 0f; a.fx.auto = -1; a.bass(true); a.player.playbackParameters = PlaybackParameters.DEFAULT }
     }
-    private var dropped = false
     private var errors = 0
     private lateinit var focus: AudioFocusRequest
 
@@ -112,7 +119,21 @@ class DjService : Service() {
     fun applyEq() = decks.forEach { it.apply() }
     fun applyBoost() = decks.forEach { it.boost() }
     fun sessions() = decks.map { it.player.audioSessionId to (if (it.player.isPlaying) it.player.volume else 0f) }
-    private var kind = 0
+
+    // Tema elegido a mano en una bandeja (0 = A, 1 = B)
+    fun pick(side: Int, t: Track): String {
+        if (queue.isEmpty()) return "Tocá Play primero"
+        if (fadeStart > 0) return "Esperá que termine la mezcla"
+        val at = index % queue.size
+        queue = queue.toMutableList().apply { add(at + 1, t) }
+        index = at
+        if (decks[side] !== a) { b.load(t); return "Entra en la próxima mezcla" }
+        index++
+        a.load(t); a.player.playbackParameters = PlaybackParameters.DEFAULT; a.player.play()
+        b.load(queue[(index + 1) % queue.size])
+        main.removeCallbacks(tick); last = SystemClock.elapsedRealtime(); main.post(tick)
+        return "Sonando"
+    }
 
     override fun onBind(i: Intent?) = null
 
@@ -177,7 +198,7 @@ class DjService : Service() {
             "play" -> if (queue.isNotEmpty()) {
                 getSystemService(AudioManager::class.java).requestAudioFocus(focus)
                 main.removeCallbacks(tick)
-                b.player.stop(); fadeStart = 0; prog = 0f; hand = false; force = false; index = 0; errors = 0
+                b.player.stop(); a.fx.auto = -1; b.fx.auto = -1; fadeStart = 0; prog = 0f; hand = false; force = false; index = 0; errors = 0
                 a.load(queue[0]); a.player.volume = master * HEAD; a.bass(true)
                 a.player.playbackParameters = PlaybackParameters.DEFAULT; a.player.play()
                 b.load(queue[1 % queue.size])
@@ -239,22 +260,16 @@ class DjService : Service() {
         val x = a.beat; val y = b.beat
         var ratio = if (x != null && y != null) y.period / x.period else 1.0
         if (ratio > 1.5) ratio /= 2 else if (ratio < 0.67) ratio *= 2
-        force = false; dropped = false; prog = 0f
+        force = false; prog = 0f
         fadeMs = span(sync && x != null)
         b.player.playbackParameters = PlaybackParameters(if (ratio in 0.92..1.08) ratio.toFloat() else 1f)
         b.player.seekTo(y?.first?.toLong() ?: 0L)
         b.player.volume = 0f; b.bass(false); b.player.play()
         fadeStart = 1L; last = SystemClock.elapsedRealtime()
-        if (autoFx) {
-            // Cada cambio usa una transición distinta a la anterior
-            kind = (kind + (1..3).random()) % 4
-            when (kind) {
-                0 -> Fx.riser(maxOf(600L, fadeMs / 2))
-                1 -> Fx.scratch()
-                2 -> Fx.laser()
-            }
-        }
+        // Efecto automático sobre el tema que sale
+        if (autoFx) a.fx.auto = intArrayOf(0, 1, 3, 4, 5).filter { it != lastAuto }.random().also { lastAuto = it }
     }
+    private var lastAuto = -1
 
     private fun fade() {
         if (!hand) prog += minOf(SystemClock.elapsedRealtime() - last, 100L) / fadeMs.toFloat()
@@ -262,17 +277,8 @@ class DjService : Service() {
         a.player.volume = cos(t * PI.toFloat() / 2) * master * HEAD
         b.player.volume = sin(t * PI.toFloat() / 2) * master * HEAD
         a.bass(t < 0.5f); b.bass(t >= 0.5f)
-        if (t >= 0.5f && !dropped) {
-            dropped = true
-            if (autoFx) when (kind) { 2 -> Fx.horn(); 3 -> Fx.scratch(); else -> Fx.impact() }
-        }
-        // Freno de vinilo en el tema que sale
-        if (autoFx && kind == 3 && !hand && t > 0.6f) {
-            val v = 1f - (t - 0.6f).coerceAtMost(0.4f)
-            a.player.playbackParameters = PlaybackParameters(v, v)
-        }
         if (t >= 1f && !hand) {
-            a.player.stop(); a = b.also { b = a }
+            a.fx.auto = -1; a.player.stop(); a = b.also { b = a }
             fadeStart = 0; prog = 0f; index++
             b.load(queue[(index + 1) % queue.size])
         }

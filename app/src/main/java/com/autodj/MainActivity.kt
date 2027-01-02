@@ -16,7 +16,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.media.MediaPlayer
 import android.view.*
 
 data class Track(val uri: android.net.Uri, val title: String, val folder: String, val ms: Long)
@@ -27,7 +26,6 @@ class MainActivity : Activity() {
     private var lists = listOf<Pair<String, List<Track>>>()
     private var chosen = 0
     private var order = 0
-    private var slot = 1
     private var all = listOf<Track>()
     private val prefs by lazy { getSharedPreferences("p", 0) }
     // nombre, color A, color B, fondo, botones
@@ -98,7 +96,12 @@ class MainActivity : Activity() {
         val disc = Platter(color)
         init {
             orientation = VERTICAL; setPadding(14, 8, 14, 8); background = box(back, color)
-            addView(text(side, color).apply { textSize = 10f })
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                addView(text(side, color).apply { textSize = 10f }, LayoutParams(0, -2, 1f))
+                addView(key("+", color) { addSong(if (side.endsWith("A")) 0 else 1) }.apply { textSize = 18f },
+                    LayoutParams(dp(40), dp(32)))
+            })
             addView(title); addView(data); addView(bar, LayoutParams(-1, 80))
             addView(disc, LayoutParams(-1, 0, 1f))
         }
@@ -165,12 +168,6 @@ class MainActivity : Activity() {
         }
         mixer.addView(emblem, LinearLayout.LayoutParams(-1, dp(90)))
         mixer.addView(text(skin.name, cyan).apply { textSize = 13f })
-        val buttons = LinearLayout(this)
-        buttons.addView(key("📣\nHinchada", cyan) { Fx.crowd() }, cell(0, dp(44), 1f))
-        buttons.addView(key("🥁\nBombo", cyan) { Fx.drum() }, cell(0, dp(44), 1f))
-        buttons.addView(key("🎵\nCantito", orange) { custom(100 + n) }
-            .apply { setOnLongClickListener { choose(100 + n); true } }, cell(0, dp(44), 1f))
-        mixer.addView(buttons)
     }
 
     private fun picture(uri: android.net.Uri): Bitmap? = runCatching {
@@ -208,10 +205,33 @@ class MainActivity : Activity() {
         runOnUiThread { if (!isDestroyed && library.visibility == View.VISIBLE) fill() }
     }.start()
 
+    private fun addSong(side: Int) {
+        val search = EditText(this).apply { hint = "🔍 Buscar tema"; setSingleLine() }
+        val view = ListView(this)
+        var visible = all
+        fun filter(q: String) {
+            visible = all.filter { it.title.contains(q, true) || it.folder.contains(q, true) }
+            view.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, visible.map { it.title })
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = filter(s.toString())
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        filter("")
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(search); addView(view) }
+        val dialog = AlertDialog.Builder(this).setTitle("Agregar a la bandeja ${if (side == 0) "A" else "B"}")
+            .setView(box).show()
+        view.setOnItemClickListener { _, _, i, _ ->
+            dialog.dismiss()
+            val service = DjService.inst
+            if (service == null) start(all, visible[i]) else say(service.pick(side, visible[i]))
+        }
+    }
+
     // Configuración
     private fun loadSettings() {
-        Fx.volume = prefs.getInt("fxvol", 100) / 100f
-        Fx.sirenSecs = prefs.getInt("siren", 10)
+        Fx.amount = prefs.getInt("fxamount", 70) / 100f
         DjService.boostBass = prefs.getInt("bbass", 0)
         DjService.boostVol = prefs.getInt("bvol", 0)
         DjService.boost3d = prefs.getInt("b3d", 0)
@@ -237,9 +257,8 @@ class MainActivity : Activity() {
                         prefs.edit().putInt(pref, i).apply(); d.dismiss(); done() }.show()
             }, LinearLayout.LayoutParams(-1, dp(42)))
         var dialog: AlertDialog? = null
-        header("🎛 Efectos de sonido")
-        setting("Volumen de efectos", "fxvol", 0, 100, 100, " %")
-        setting("Duración de la sirena", "siren", 3, 30, 10, " s")
+        header("🎛 Efectos")
+        setting("Intensidad de efectos", "fxamount", 0, 100, 70, " %")
         header("🚀 Potenciadores")
         setting("Súper graves", "bbass", 0, 100, 0, " %")
         setting("Potencia de volumen", "bvol", 0, 100, 0, " %")
@@ -282,11 +301,12 @@ class MainActivity : Activity() {
     private fun effects() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; isClickable = true
         setPadding(dp(8), dp(8), dp(8), dp(8)); background = box(back, cyan)
-        val keys = listOf(key("🚒\nSirena", cyan) { Fx.siren() }, key("📢\nBocina", cyan) { Fx.horn() },
-            key("🔫\nLáser", cyan) { Fx.laser() }, key("💿\nScratch", cyan) { Fx.scratch() },
-            key("📈\nSubida", orange) { Fx.riser(3000) }, key("💥\nGolpe", orange) { Fx.impact() }) +
-            (1..4).map { n -> key("⭐\nMío $n", orange) { custom(n) }
-                .apply { setOnLongClickListener { choose(n); true } } }
+        val keys = Fx.names.mapIndexed { i, name ->
+            lateinit var k: Button
+            fun paint() { k.background = box(if (Fx.on[i]) cyan else keyColor, cyan); k.setTextColor(if (Fx.on[i]) Color.BLACK else Color.WHITE) }
+            k = key(name, cyan) { Fx.on[i] = !Fx.on[i]; paint() }
+            paint(); k
+        }
         for (line in keys.chunked(5)) addView(LinearLayout(context).apply {
             for (k in line) addView(k, cell(0, -1, 1f))
         }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -543,26 +563,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun custom(n: Int) {
-        val saved = prefs.getString("fx$n", null) ?: return choose(n)
-        val mp = MediaPlayer.create(this, android.net.Uri.parse(saved)) ?: return choose(n)
-        mp.setVolume(Fx.volume, Fx.volume)
-        mp.setOnCompletionListener { it.release() }
-        mp.start()
-    }
-
-    private fun choose(n: Int) {
-        slot = n
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), 2)
-    }
-
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         val uri = data?.data ?: return
         contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        if (req == 3) { prefs.edit().putString("crest" + skins.indexOf(skin), uri.toString()).apply(); recreate(); return }
-        prefs.edit().putString("fx$slot", uri.toString()).apply()
-        say("Sonido guardado")
+        if (req == 3) { prefs.edit().putString("crest" + skins.indexOf(skin), uri.toString()).apply(); recreate() }
     }
 
     private fun send(a: String) {

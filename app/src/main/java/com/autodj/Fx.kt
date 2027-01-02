@@ -1,70 +1,142 @@
 package com.autodj
 
-import android.media.*
-import android.os.Handler
-import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
+import androidx.media3.common.audio.BaseAudioProcessor
+import java.nio.ByteBuffer
 import kotlin.math.*
 import kotlin.random.Random
 
-// Efectos generados por código: no necesitan archivos
+// Efectos en vivo sobre la música
 object Fx {
-    private const val SR = 44100
-    var volume = 1f
-    var sirenSecs = 10
-    fun riser(ms: Long) = play(ms) { t, _ -> (Random.nextFloat() * 2 - 1) * t * t * 0.25f }
-    fun impact() = play(900) { t, s -> (sin(2 * PI * (90 * s - 30 * s * s)) * (1 - t).pow(2) * 0.6).toFloat() }
+    val names = listOf("Filter", "Echo", "Delay", "Reverb", "Flanger", "Phaser", "Trans", "Roll", "Noise")
+    val on = BooleanArray(9)
+    @Volatile var amount = 0.7f
+}
 
-    private var fire: AudioTrack? = null
-    private var fireStart = 0L
+class DjFx : BaseAudioProcessor() {
+    @Volatile var auto = -1
+    @Volatile var beatMs = 500f
+    private var sr = 44100
+    private var ch = 2
+    private var n = 0L
+    private val was = BooleanArray(9)
+    private val now = BooleanArray(9)
+    private lateinit var echo: Array<FloatArray>
+    private lateinit var delay: Array<FloatArray>
+    private lateinit var flan: Array<FloatArray>
+    private lateinit var roll: Array<FloatArray>
+    private lateinit var comb: Array<Array<FloatArray>>
+    private val low = FloatArray(2)
+    private val band = FloatArray(2)
+    private val damp = FloatArray(2)
+    private val ap = Array(2) { FloatArray(4) }
+    private val apIn = Array(2) { FloatArray(4) }
+    private val fb = FloatArray(2)
+    private var rollPos = 0
+    private var rollLen = 1
+    private var lastNoise = 0f
 
-    // Sirena de bomberos larga (10 s). Otro toque la apaga.
-    fun siren() {
-        val now = System.currentTimeMillis()
-        if (now - fireStart < sirenSecs * 1000) {
-            runCatching { fire?.stop(); fire?.release() }; fireStart = 0; return
-        }
-        fireStart = now
-        var phase = 0.0
-        val len = sirenSecs
-        fire = play(len * 1000L) { _, s ->
-            val c = s % 3.3
-            val k = if (c < 1.4) sin(c / 1.4 * PI / 2) else cos((c - 1.4) / 1.9 * PI / 2)
-            phase += 2 * PI * (450 + 850 * k) / SR
-            val fade = minOf(1.0, s * 4, (len - s) * 2)
-            ((sin(phase) + 0.45 * sin(2 * phase) + 0.25 * sin(3 * phase)) * 0.4 * fade).toFloat()
-        }
-    }
-    fun laser() = tone(500) { s -> 2200 * exp(-6 * s) + 150 }
-    fun horn() = play(1200) { _, s -> (if (s % 0.4 < 0.3) listOf(349, 440, 523).sumOf {
-        ((s * it) % 1.0) - 0.5 } * 0.35 else 0.0).toFloat() }
-    fun scratch() = play(600) { _, s -> ((Random.nextFloat() - 0.5f + sin(2 * PI * 300 * s +
-        40 * sin(2 * PI * 4 * s)).toFloat()) * 0.35f * abs(sin(2 * PI * 4 * s)).toFloat()) }
-
-    // Sonidos de cancha
-    fun crowd(): Unit { var low = 0f; play(5000) { t, s ->
-        low += ((Random.nextFloat() * 2 - 1) - low) * 0.12f
-        (low * 2.2f * sin(PI * t).toFloat() * (0.8f + 0.2f * sin(2 * PI * 2.2 * s).toFloat())) } }
-    fun drum(): Unit { play(4000) { _, s ->
-        val x = s % 1.0
-        val hit = doubleArrayOf(0.0, 0.25, 0.5, 0.625, 0.75).last { it <= x }
-        val d = x - hit
-        (sin(2 * PI * (75 * d - 60 * d * d)) * exp(-14 * d) * 0.9).toFloat() } }
-
-    private fun tone(ms: Long, freq: (Double) -> Double): Unit {
-        var phase = 0.0
-        play(ms) { _, s -> phase += 2 * PI * freq(s) / SR; (sin(phase) * 0.5).toFloat() }
+    override fun onConfigure(f: AudioFormat): AudioFormat {
+        if (f.encoding != C.ENCODING_PCM_16BIT || f.channelCount > 2) throw UnhandledAudioFormatException(f)
+        sr = f.sampleRate; ch = f.channelCount
+        echo = Array(2) { FloatArray(sr * 2) }; delay = Array(2) { FloatArray(sr * 2) }
+        flan = Array(2) { FloatArray(sr / 50) }; roll = Array(2) { FloatArray(sr * 2) }
+        comb = Array(2) { c -> intArrayOf(1116, 1277, 1422, 1557).map { FloatArray((it + c * 23) * sr / 44100) }.toTypedArray() }
+        was.fill(false)
+        return f
     }
 
-    private fun play(ms: Long, gen: (Float, Double) -> Float): AudioTrack {
-        val n = (SR * ms / 1000).toInt()
-        val data = ShortArray(n) { (gen(it / n.toFloat(), it / SR.toDouble()) * 32000).coerceIn(-32767f, 32767f).toInt().toShort() }
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SR).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build()
-        t.write(data, 0, n); t.setVolume(volume * 0.7f); t.play()
-        Handler(Looper.getMainLooper()).postDelayed({ t.release() }, ms + 300)
-        return t
+    private fun clear(i: Int) {
+        when (i) {
+            0 -> { low.fill(0f); band.fill(0f) }
+            1 -> echo.forEach { it.fill(0f) }
+            2 -> delay.forEach { it.fill(0f) }
+            3 -> comb.forEach { c -> c.forEach { it.fill(0f) } }
+            4 -> flan.forEach { it.fill(0f) }
+            5 -> { ap.forEach { it.fill(0f) }; apIn.forEach { it.fill(0f) }; fb.fill(0f) }
+            7 -> { rollPos = 0; rollLen = (beatMs / 2 * sr / 1000).toInt().coerceIn(1, sr * 2) }
+        }
+    }
+
+    override fun queueInput(input: ByteBuffer) {
+        val out = replaceOutputBuffer(input.remaining())
+        for (i in 0 until 9) {
+            now[i] = Fx.on[i] || auto == i
+            if (now[i] && !was[i]) clear(i)
+            was[i] = now[i]
+        }
+        val k = Fx.amount
+        val beat = (beatMs * sr / 1000).toInt().coerceIn(sr / 5, sr)
+        while (input.remaining() >= ch * 2) {
+            val sweep = (0.5 - 0.5 * cos(2 * PI * (n % (beat * 8L)) / (beat * 8.0))).toFloat()
+            val cut = if (now[0]) (2 * sin(PI * (200 + 4500 * sweep) / sr)).toFloat() else 0f
+            val lfo = (0.5 + 0.5 * sin(2 * PI * 0.25 * n / sr)).toFloat()
+            val noise = if (now[8]) Random.nextFloat() * 2 - 1 else 0f
+            val hiss = (noise - lastNoise) * sweep * 0.25f * k
+            lastNoise = noise
+            for (c in 0 until ch) {
+                var x = input.short / 32768f
+                if (now[7]) {
+                    val p = rollPos % rollLen
+                    if (rollPos < rollLen) roll[c][p] = x else x = roll[c][p]
+                }
+                if (now[0]) {
+                    low[c] += cut * band[c]
+                    band[c] += cut * (x - low[c] - 0.5f * band[c])
+                    x = x * (1 - k) + low[c] * k
+                }
+                if (now[5]) {
+                    val a = 0.15f + 0.75f * lfo
+                    var y = x + fb[c] * 0.5f
+                    for (s in 0 until 4) {
+                        val o = -a * y + apIn[c][s] + a * ap[c][s]
+                        apIn[c][s] = y; ap[c][s] = o; y = o
+                    }
+                    fb[c] = y
+                    x = (x + y * k) * 0.75f
+                }
+                if (now[4]) {
+                    val line = flan[c]
+                    val d = (sr * (0.0005f + 0.004f * lfo)).toInt()
+                    val w = (n % line.size).toInt()
+                    val y = line[(w - d + line.size) % line.size]
+                    line[w] = x + y * 0.6f * k
+                    x = (x + y * k) * 0.7f
+                }
+                if (now[6] && n % (beat / 4) > beat / 8) x *= 1 - k
+                if (now[1]) {
+                    val line = echo[c]
+                    val w = (n % line.size).toInt()
+                    val y = line[(w - beat + line.size) % line.size]
+                    damp[c] += (y - damp[c]) * 0.4f
+                    line[w] = x + damp[c] * 0.65f
+                    x += y * k * 0.8f
+                }
+                if (now[2]) {
+                    val line = delay[c]
+                    val w = (n % line.size).toInt()
+                    val y = line[(w - beat * 3 / 4 + line.size) % line.size]
+                    line[w] = x + y * 0.3f
+                    x += y * k * 0.7f
+                }
+                if (now[3]) {
+                    var wet = 0f
+                    for (line in comb[c]) {
+                        val w = (n % line.size).toInt()
+                        val y = line[w]
+                        line[w] = x * 0.25f + y * 0.82f
+                        wet += y
+                    }
+                    x = x * (1 - 0.3f * k) + wet * k * 0.6f
+                }
+                x += hiss
+                out.putShort((x.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+            }
+            n++
+            if (now[7]) rollPos++
+        }
+        out.flip()
     }
 }
