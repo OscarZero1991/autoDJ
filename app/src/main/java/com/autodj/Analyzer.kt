@@ -6,7 +6,8 @@ import android.net.Uri
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-data class Beat(val period: Double, val first: Double, val wave: FloatArray = FloatArray(0)) // en milisegundos
+data class Beat(val period: Double, val first: Double, val wave: FloatArray = FloatArray(0),
+    val gain: Float = 1f, val start: Long = 0, val end: Long = 0, val len: Long = 0) // en milisegundos
 
 object Analyzer {
     fun analyze(ctx: Context, uri: Uri, full: Boolean = true): Beat? = runCatching {
@@ -14,7 +15,12 @@ object Analyzer {
         val top = e.maxOrNull() ?: 1f
         val wave = FloatArray(200) { i -> e.subList(i * e.size / 200, (i + 1) * e.size / 200)
             .average().toFloat().let { v -> if (v.isNaN()) 0f else v / top } }
-        detect(e.take(6000))?.copy(wave = wave)
+        // Volumen parejo y silencios de inicio y final
+        val quiet = top * 0.05f
+        val loud = e.filter { it > quiet }.average().toFloat()
+        val gain = if (loud > 0f) (3500f / loud).coerceIn(0.5f, 1.25f) else 1f
+        detect(e.take(6000))?.copy(wave = wave, gain = gain, start = maxOf(0, e.indexOfFirst { it > quiet }) * 10L,
+            end = (e.indexOfLast { it > quiet } + 1) * 10L, len = e.size * 10L)
     }.getOrNull()
 
     // Volumen cada 10 ms durante el primer minuto

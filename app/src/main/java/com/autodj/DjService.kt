@@ -19,11 +19,11 @@ import kotlin.math.*
 
 class DjService : Service() {
     companion object { var queue = listOf<Track>(); var running = false
-        var inst: DjService? = null; val eq = floatArrayOf(0f, 0f, 0f); var autoFx = true; const val HEAD = 0.8f
+        var inst: DjService? = null; val eq = Array(2) { floatArrayOf(0f, 0f, 0f) }; val vol = floatArrayOf(1f, 1f); var autoFx = true; const val HEAD = 0.8f
         var master = 1f; var style = 0
         var boostBass = 0; var boostVol = 0; var boost3d = 0 }
 
-    private inner class Deck {
+    private inner class Deck(val n: Int) {
         val fx = DjFx()
         val player = ExoPlayer.Builder(this@DjService, object : DefaultRenderersFactory(this@DjService) {
             override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean,
@@ -56,6 +56,20 @@ class DjService : Service() {
         fun free() { runCatching { limiter?.release(); bb?.release(); loud?.release(); wide?.release() } }
         var track: Track? = null
         var beat: Beat? = null
+        var cue: Long? = null
+        fun level() = (master * HEAD * vol[n] * (beat?.gain ?: 1f)).coerceAtMost(1f)
+        // Dónde termina el sonido (sin el silencio final)
+        fun end(): Long {
+            val ms = track?.ms ?: 0L
+            val x = beat ?: return ms
+            return if (x.len >= ms - 3000 && x.end > ms / 2) minOf(x.end, ms) else ms
+        }
+        // Dónde entra: el CUE, o el primer golpe después del silencio inicial
+        fun entry(): Long {
+            cue?.let { return it }
+            val x = beat ?: return 0L
+            return (x.first + kotlin.math.ceil(maxOf(0.0, x.start - x.first) / x.period) * x.period).toLong()
+        }
         init {
             val id = getSystemService(AudioManager::class.java).generateAudioSessionId()
             player.audioSessionId = id
@@ -63,7 +77,7 @@ class DjService : Service() {
             eq = runCatching { Equalizer(0, id).apply { enabled = true } }.getOrNull()
         }
         fun load(t: Track) {
-            track = t; beat = null
+            track = t; beat = null; cue = null
             player.setMediaItem(MediaItem.fromUri(t.uri)); player.prepare()
             worker.execute {
                 val b = Analyzer.analyze(this@DjService, t.uri)
@@ -76,7 +90,7 @@ class DjService : Service() {
             val min = it.bandLevelRange[0].toInt(); val max = it.bandLevelRange[1].toInt()
             val n = it.numberOfBands.toInt()
             for (i in 0 until n) {
-                val v = DjService.eq[i * 3 / n]
+                val v = DjService.eq[this@Deck.n][i * 3 / n]
                 var level = (v * if (v < 0) -min else max / 2).toInt()
                 if (!bassOn && i < 2) level += if (i == 0) min else min / 2
                 it.setBandLevel(i.toShort(), level.coerceIn(min, max).toShort())
@@ -120,6 +134,49 @@ class DjService : Service() {
     fun applyBoost() = decks.forEach { it.boost() }
     fun sessions() = decks.map { it.player.audioSessionId to (if (it.player.isPlaying) it.player.volume else 0f) }
 
+    private fun busy() = fadeStart > 0
+    fun toggle(side: Int): String? {
+        val d = decks[side]
+        if (busy()) return "Esperá que termine la mezcla"
+        if (d !== a) { force = true }
+        else if (a.player.playWhenReady) { a.player.pause(); return null }
+        a.player.play(); last = SystemClock.elapsedRealtime()
+        main.removeCallbacks(tick); main.post(tick)
+        return null
+    }
+    fun cue(side: Int): String? {
+        val d = decks[side]
+        if (busy()) return "Esperá que termine la mezcla"
+        if (d.player.playWhenReady) { d.player.pause(); d.player.seekTo(d.entry()); return null }
+        d.cue = d.player.currentPosition
+        return "CUE guardado"
+    }
+    fun seek(side: Int, x: Float) {
+        val d = decks[side]
+        val ms = d.track?.ms ?: return
+        if (busy()) return
+        val to = (ms * x.coerceIn(0f, 0.98f)).toLong()
+        d.player.seekTo(to); if (d !== a) d.cue = to
+    }
+
+    // Lista de próximos temas
+    fun upcoming(): List<Track> = if (queue.isEmpty()) emptyList()
+        else (1 until queue.size).map { queue[(index + it) % queue.size] }
+    // op: 0 = siguiente, 1 = subir, 2 = bajar, 3 = quitar
+    fun change(pos: Int, t: Track, op: Int): String? {
+        if (busy()) return "Esperá que termine la mezcla"
+        val at = index % queue.size
+        val q = (queue.drop(at) + queue.take(at)).toMutableList()
+        val i = pos + 1
+        if (q.getOrNull(i) != t) return "La lista cambió, abrila de nuevo"
+        q.removeAt(i)
+        if (op != 3) q.add(when (op) { 0 -> 1; 1 -> maxOf(1, i - 1); else -> minOf(q.size, i + 1) }, t)
+        queue = q; index = 0
+        val next = q[1 % q.size]
+        if (b.track != next) b.load(next)
+        return null
+    }
+
     // Tema elegido a mano en una bandeja (0 = A, 1 = B)
     fun pick(side: Int, t: Track): String {
         if (queue.isEmpty()) return "Tocá Play primero"
@@ -139,7 +196,7 @@ class DjService : Service() {
 
     override fun onCreate() {
         running = true
-        a = Deck(); b = Deck(); decks = listOf(a, b); inst = this; applyBoost()
+        a = Deck(0); b = Deck(1); decks = listOf(a, b); inst = this; applyBoost()
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setOnAudioFocusChangeListener {
             if (it < 0) { a.player.pause(); b.player.pause(); main.removeCallbacks(tick) }
             else { a.player.play(); if (fadeStart > 0) b.player.play(); main.removeCallbacks(tick); main.post(tick) }
@@ -199,7 +256,7 @@ class DjService : Service() {
                 getSystemService(AudioManager::class.java).requestAudioFocus(focus)
                 main.removeCallbacks(tick)
                 b.player.stop(); a.fx.auto = -1; b.fx.auto = -1; fadeStart = 0; prog = 0f; hand = false; force = false; index = 0; errors = 0
-                a.load(queue[0]); a.player.volume = master * HEAD; a.bass(true)
+                a.load(queue[0]); a.player.volume = a.level(); a.bass(true)
                 a.player.playbackParameters = PlaybackParameters.DEFAULT; a.player.play()
                 b.load(queue[1 % queue.size])
                 main.post(tick)
@@ -219,7 +276,7 @@ class DjService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
-            if (fadeStart > 0) fade() else { a.player.volume = master * HEAD; check() }
+            if (fadeStart > 0) fade() else { a.player.volume = a.level(); check() }
             last = SystemClock.elapsedRealtime()
             publish()
             main.postDelayed(this, 20)
@@ -231,6 +288,7 @@ class DjService : Service() {
             if (++errors > queue.size) { stopSelf(); return }
             force = true
         }
+        if (!a.player.playWhenReady && !force) return
         // Vuelve suavemente al tempo original
         val s = a.player.playbackParameters.speed
         if (s != 1f) a.player.setPlaybackSpeed(if (abs(s - 1f) < 0.001f) 1f else s + (1f - s) * 0.003f)
@@ -240,7 +298,7 @@ class DjService : Service() {
         if (ratio > 1.5) ratio /= 2 else if (ratio in 0.01..0.67) ratio *= 2
         val sync = ratio in 0.92..1.08
         val length = span(sync)
-        val left = a.track!!.ms - a.player.currentPosition
+        val left = a.end() - a.player.currentPosition
         val ended = a.player.playbackState == Player.STATE_ENDED
         if (!force && !ended && left > length + 1500) return
         // Espera el golpe para entrar a tiempo
@@ -260,10 +318,10 @@ class DjService : Service() {
         val x = a.beat; val y = b.beat
         var ratio = if (x != null && y != null) y.period / x.period else 1.0
         if (ratio > 1.5) ratio /= 2 else if (ratio < 0.67) ratio *= 2
-        force = false; prog = 0f
+        force = false; prog = 0f; a.player.play()
         fadeMs = span(sync && x != null)
         b.player.playbackParameters = PlaybackParameters(if (ratio in 0.92..1.08) ratio.toFloat() else 1f)
-        b.player.seekTo(y?.first?.toLong() ?: 0L)
+        b.player.seekTo(b.entry())
         b.player.volume = 0f; b.bass(false); b.player.play()
         fadeStart = 1L; last = SystemClock.elapsedRealtime()
         // Efecto automático sobre el tema que sale
@@ -274,8 +332,8 @@ class DjService : Service() {
     private fun fade() {
         if (!hand) prog += minOf(SystemClock.elapsedRealtime() - last, 100L) / fadeMs.toFloat()
         val t = prog.coerceIn(0f, 1f)
-        a.player.volume = cos(t * PI.toFloat() / 2) * master * HEAD
-        b.player.volume = sin(t * PI.toFloat() / 2) * master * HEAD
+        a.player.volume = cos(t * PI.toFloat() / 2) * a.level()
+        b.player.volume = sin(t * PI.toFloat() / 2) * b.level()
         a.bass(t < 0.5f); b.bass(t >= 0.5f)
         if (t >= 1f && !hand) {
             a.fx.auto = -1; a.player.stop(); a = b.also { b = a }

@@ -104,6 +104,16 @@ class MainActivity : Activity() {
             })
             addView(title); addView(data); addView(bar, LayoutParams(-1, 80))
             addView(disc, LayoutParams(-1, 0, 1f))
+            val n = if (side.endsWith("A")) 0 else 1
+            addView(LinearLayout(context).apply {
+                addView(key("▶/⏸", color) { DjService.inst?.toggle(n)?.let { say(it) } }, cell(0, dp(34), 1f))
+                addView(key("CUE", color) { DjService.inst?.cue(n)?.let { say(it) } }, cell(0, dp(34), 1f))
+                addView(key("🎚 EQ", color) { mix(n) }, cell(0, dp(34), 1f))
+            })
+            bar.setOnTouchListener { v, e ->
+                if (e.action == MotionEvent.ACTION_UP) DjService.inst?.seek(n, e.x / v.width)
+                true
+            }
         }
         private var shownUri: android.net.Uri? = null
         fun show(d: DeckInfo) {
@@ -204,6 +214,34 @@ class MainActivity : Activity() {
         }
         runOnUiThread { if (!isDestroyed && library.visibility == View.VISIBLE) fill() }
     }.start()
+
+    // Ecualizador y volumen de cada bandeja
+    private fun mix(n: Int) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        fun control(label: String, view: View) {
+            box.addView(text(label, Color.WHITE)); box.addView(view, LinearLayout.LayoutParams(-1, dp(36)))
+        }
+        listOf("GRAVES", "MEDIOS", "AGUDOS").forEachIndexed { i, name ->
+            control(name, slider(200, (DjService.eq[n][i] * 100).toInt() + 100, {
+                DjService.eq[n][i] = (it - 100) / 100f; DjService.inst?.applyEq() }))
+        }
+        control("VOLUMEN", slider(100, (DjService.vol[n] * 100).toInt(), { DjService.vol[n] = it / 100f }))
+        AlertDialog.Builder(this).setTitle("Bandeja ${if (n == 0) "A" else "B"}").setView(box)
+            .setPositiveButton("Listo", null).show()
+    }
+
+    private fun upcoming() {
+        val service = DjService.inst ?: return say("Tocá Play primero")
+        val songs = service.upcoming()
+        AlertDialog.Builder(this).setTitle("Próximos temas")
+            .setItems(songs.mapIndexed { i, t -> "${i + 1}. ${t.title}" }.toTypedArray()) { _, i ->
+                AlertDialog.Builder(this).setTitle(songs[i].title)
+                    .setItems(arrayOf("Poner siguiente", "Subir", "Bajar", "Quitar")) { _, op ->
+                        val error = service.change(i, songs[i], op)
+                        if (error != null) say(error) else upcoming()
+                    }.show()
+            }.setNegativeButton("Cerrar", null).show()
+    }
 
     private fun addSong(side: Int) {
         val search = EditText(this).apply { hint = "🔍 Buscar tema"; setSingleLine() }
@@ -434,6 +472,7 @@ class MainActivity : Activity() {
         top("🎛 Efectos") { fx.visibility = if (fx.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         top("🌈 Visual") { showSaver() }
         top("⚙ Config") { settings() }
+        top("📋 Próximos") { upcoming() }
         root.addView(bar); root.addView(bar2)
 
         decks = listOf(DeckView(cyan, "BANDEJA A"), DeckView(orange, "BANDEJA B"))
@@ -442,10 +481,6 @@ class MainActivity : Activity() {
         fun control(label: String, view: View) {
             mixer.addView(text(label, Color.LTGRAY).apply { textSize = 11f })
             mixer.addView(view, LinearLayout.LayoutParams(-1, dp(28)))
-        }
-        listOf("GRAVES", "MEDIOS", "AGUDOS").forEachIndexed { i, name ->
-            control(name, slider(200, (DjService.eq[i] * 100).toInt() + 100, {
-                DjService.eq[i] = (it - 100) / 100f; DjService.inst?.applyEq() }))
         }
         control("VOLUMEN", slider(100, (DjService.master * 100).toInt(), { DjService.master = it / 100f }))
         fader = slider(1000, 0, { DjService.inst?.cross(it / 1000f) }, { DjService.inst?.release() })
